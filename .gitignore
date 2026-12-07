@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+_scratch/
+.zero-workflow/hosts/
+.zero-workflow/handoffs/private/
+.DS_Store
+Thumbs.db

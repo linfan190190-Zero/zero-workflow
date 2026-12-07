@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "host": null,
+  "updated_at": null,
+  "slots": {
+    "brain": {
+      "required": true,
+      "mode": "orchestrator",
+      "engine": null,
+      "model": null,
+      "reasoning_effort": null,
+      "notes": "总工程师 (Chief Engineer): lead architect, planner, phase coordinator, and sole CLI state authority."
+    },
+    "researcher": {
+      "required": true,
+      "mode": "read-only",
+      "engine": null,
+      "model": null,
+      "reasoning_effort": null,
+      "notes": "技术调研员 (Technical Researcher): fast read-only codebase and documentation discovery."
+    },
+    "builder": {
+      "required": true,
+      "mode": "workspace-write",
+      "engine": null,
+      "model": null,
+      "reasoning_effort": null,
+      "notes": "执行工程师 (Execution Engineer): scoped modular implementation and verification per phase."
+    },
+    "reviewer": {
+      "required": true,
+      "mode": "read-only",
+      "engine": null,
+      "model": null,
+      "reasoning_effort": null,
+      "notes": "独立审查员 (Independent Reviewer): goal-aligned read-only audit against final goal, stage goal, and Anti-Demo gate."
+    }
+  }
+}

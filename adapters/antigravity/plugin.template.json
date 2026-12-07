@@ -1,0 +1,11 @@
+{
+  "name": "zero-workflow",
+  "displayName": "Zero Workflow",
+  "version": "1.2.1",
+  "description": "Product-grade multi-agent orchestration, drift-proof project continuity, open engine/model routing, and architecture hygiene. Activates only inside initialized repositories.",
+  "suggestedPrompts": [
+    "Initialize Zero Workflow in this repository and discover available engines and models",
+    "Run a Zero Workflow Product-Build with Chief Engineer planning, Execution Engineer implementation, and goal-aligned Independent Reviewer audit",
+    "Check repository hygiene and Goal Anchor alignment for this project"
+  ]
+}

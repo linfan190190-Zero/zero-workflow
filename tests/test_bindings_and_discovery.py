@@ -1,0 +1,78 @@
+"""Tests for blank model slots, two-dimensional discovery, and per-host isolated bindings."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from zero_workflow.bindings import (
+    bind_role,
+    list_unbound_required_roles,
+    load_bindings,
+    project_binding_path,
+)
+from zero_workflow.discovery import discover_environment
+from zero_workflow.state import init_project
+
+
+class BindingsAndDiscoveryTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "repo"
+        self.root.mkdir()
+        self.fake_home = Path(self.tmp.name) / "zw_home"
+        self.prev_env = os.environ.get("ZERO_WORKFLOW_HOME")
+        os.environ["ZERO_WORKFLOW_HOME"] = str(self.fake_home)
+        init_project(self.root, name="SharedProduct")
+
+    def tearDown(self) -> None:
+        if self.prev_env is None:
+            os.environ.pop("ZERO_WORKFLOW_HOME", None)
+        else:
+            os.environ["ZERO_WORKFLOW_HOME"] = self.prev_env
+        self.tmp.cleanup()
+
+    def test_slots_start_completely_blank(self) -> None:
+        b = load_bindings("antigravity", root=self.root)
+        self.assertEqual(set(list_unbound_required_roles(b)), {"brain", "researcher", "builder", "reviewer"})
+        for slot in b["slots"].values():
+            self.assertIsNone(slot["engine"])
+            self.assertIsNone(slot["model"])
+
+    def test_per_host_isolation_on_same_shared_repo(self) -> None:
+        bind_role("antigravity", "brain", "native", "gemini-pro", root=self.root)
+        bind_role("antigravity", "builder", "codex-cli", "gpt-5.4", root=self.root)
+        bind_role("codex", "brain", "native", "gpt-6-astra", root=self.root)
+        bind_role("claude-code", "brain", "native", "opus", root=self.root)
+
+        agy = load_bindings("antigravity", root=self.root)
+        cdx = load_bindings("codex", root=self.root)
+        cld = load_bindings("claude-code", root=self.root)
+
+        self.assertEqual(agy["slots"]["brain"]["model"], "gemini-pro")
+        self.assertEqual(agy["slots"]["builder"]["engine"], "codex-cli")
+        self.assertEqual(cdx["slots"]["brain"]["model"], "gpt-6-astra")
+        self.assertIsNone(cdx["slots"]["builder"]["engine"])
+        self.assertEqual(cld["slots"]["brain"]["model"], "opus")
+
+        self.assertTrue(project_binding_path(self.root, "antigravity").is_file())
+        self.assertTrue(project_binding_path(self.root, "codex").is_file())
+        self.assertTrue(project_binding_path(self.root, "claude-code").is_file())
+
+    def test_discovery_returns_honest_structure_for_all_hosts(self) -> None:
+        for host in ("antigravity", "claude-code", "codex"):
+            report = discover_environment(host)
+            self.assertEqual(report["host"], host)
+            self.assertTrue(report["engines"]["native"]["available"])
+            for role in ("brain", "researcher", "builder", "reviewer"):
+                self.assertIn(role, report["recommended_matrix"])
+
+
+if __name__ == "__main__":
+    unittest.main()
