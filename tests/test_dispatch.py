@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from zero_workflow.bindings import bind_role
 from zero_workflow.dispatch import WORKER_ENV_FLAG, build_cli_command, dispatch_worker
-from zero_workflow.errors import SecurityBoundaryError
+from zero_workflow.errors import SecurityBoundaryError, ZeroWorkflowError
 from zero_workflow.state import init_project
 
 
@@ -53,14 +53,17 @@ class DispatchSafetyTest(unittest.TestCase):
         self.assertIn("--disable-slash-commands", c_cmd)
         self.assertIn("--no-session-persistence", c_cmd)
 
-        x_cmd = build_cli_command("codex-cli", "codex.exe", "gpt-5.4", "read-only", self.repo, 300)
+        x_cmd = build_cli_command("codex-cli", "codex.exe", "model-b", "read-only", self.repo, 300)
         self.assertIn("read-only", x_cmd)
         self.assertIn("--ephemeral", x_cmd)
         self.assertEqual(x_cmd[-1], "-")
 
-        a_cmd = build_cli_command("agy-cli", "agy.exe", "gemini-4", "read-only", self.repo, 300)
+        a_cmd = build_cli_command("agy-cli", "agy.exe", "model-a", "read-only", self.repo, 300)
         self.assertIn("--sandbox", a_cmd)
         self.assertIn("plan", a_cmd)
+
+        with self.assertRaises(ZeroWorkflowError):
+            build_cli_command("codex-cli", "codex.exe", "model-b", "read-only", self.repo, 300, reasoning_effort='high"\nfoo')
 
     def test_readonly_role_cannot_escalate_to_write(self) -> None:
         bind_role("antigravity", "reviewer", "claude-cli", "opus", binary_path=str(self.fake_bin), root=self.repo)
@@ -75,7 +78,7 @@ class DispatchSafetyTest(unittest.TestCase):
             )
 
     def test_cross_agent_mock_collaboration_and_stdin_utf8_transport(self) -> None:
-        bind_role("antigravity", "builder", "codex-cli", "gpt-5.4", binary_path=str(self.fake_bin), root=self.repo)
+        bind_role("antigravity", "builder", "codex-cli", "model-b", binary_path=str(self.fake_bin), root=self.repo)
         bind_role("antigravity", "reviewer", "claude-cli", "opus", binary_path=str(self.fake_bin), root=self.repo)
 
         captured: list[dict] = []

@@ -17,7 +17,7 @@ On first use on a host (when `.zero-workflow/hosts/<host>/bindings.json` has unb
 1. **Discover real available engines, models, and reasoning effort levels**:
    - Run `python <cli> --root <repo> discover --host <host> --json`.
    - If `sandbox_restricted` is `true`, re-run `discover` once outside the sandbox so the tool can actually read:
-     - `agy models` (when `agy` CLI is installed) → real Antigravity account models (e.g., Gemini 4 Neon, Carbon, etc.).
+     - `agy models` (when `agy` CLI is installed) → real Antigravity account models returned by the local CLI.
      - `~/.codex/models_cache.json` + `~/.codex/config.toml` → real Codex models & supported reasoning effort levels (`low`/`medium`/`high`/`xhigh`).
      - `~/.claude/settings.json` + `claude` CLI → real Claude models & effort levels (`low`/`medium`/`high`/`max`).
    - If active inside `/swarm`, call `swarm(action="models", all=true)` to list all real Antigravity client models.
@@ -34,7 +34,7 @@ On first use on a host (when `.zero-workflow/hosts/<host>/bindings.json` has unb
 
    - **Table 2: `推荐角色配置`** (`岗位（权限） | Agent | 具体模型 · 思考程度`)
      - Exactly 3 columns (no `可选替换` column) and exactly the 4 core engineering roles (`总工程师` / `技术调研员` / `执行工程师` / `独立审查员`).
-     - Replace internal codes (`native`, `orchestrator`, `read-only`, `workspace-write`, `inherit`) with plain human Chinese and concrete model + thinking level (e.g., `Gemini 4 Neon · 高思考`, `Claude Opus 4.6 · 高思考`, `GPT-5.4 · 高思考`).
+     - Replace internal codes (`native`, `orchestrator`, `read-only`, `workspace-write`, `inherit`) with plain human Chinese and concrete model + thinking level (e.g., `<主模型> · 高思考`, `opus · 高思考`, `<codex-model> · 高思考`).
      - For Antigravity built-in subagents, bind `engine=native, model=inherit` by default so workers inherit the exact active main model rather than opaque tier names.
 
    - **Actionable numbered choices**:
@@ -63,4 +63,4 @@ Switching between Antigravity, Claude Code, and Codex on the same project never 
 ## 4. Runtime Swaps & One-Off Overrides
 
 - Permanent swap for a host: `python <cli> --root <repo> bind --host <host> --role <role> --engine <engine> --model <model> [--effort <level>]`.
-- One-off override: The user can state in chat (e.g., "执行工程师这次改用 Codex 的 GPT-5.4 高思考") and the Chief Engineer passes `--engine` / `--model` explicitly to `dispatch` without mutating stored bindings.
+- One-off override: The user can state in chat (e.g., "执行工程师这次改用 Codex CLI 指定模型和高思考") and the Chief Engineer passes `--engine` / `--model` explicitly to `dispatch` without mutating stored bindings.

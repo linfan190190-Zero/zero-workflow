@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -16,6 +17,7 @@ from .errors import SecurityBoundaryError, ZeroWorkflowError
 from .paths import ensure_within, file_lock, source_repo_root, utc_now
 
 WORKER_ENV_FLAG = "ZERO_WORKFLOW_WORKER"
+EFFORT_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 
 RunnerFn = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -73,6 +75,10 @@ def build_cli_command(
     """Construct exact, shell-free, Windows-safe headless command arrays with hard read-only locks."""
     if mode not in ("read-only", "workspace-write"):
         raise ZeroWorkflowError(f"External worker mode must be 'read-only' or 'workspace-write', got '{mode}'.")
+    if reasoning_effort is not None and not EFFORT_PATTERN.match(reasoning_effort):
+        raise ZeroWorkflowError(
+            f"Invalid reasoning_effort '{reasoning_effort}'. Use only ASCII letters, digits, '.', '_', or '-'."
+        )
 
     if engine == "claude-cli":
         cmd = [

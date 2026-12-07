@@ -18,6 +18,7 @@ from zero_workflow.bindings import (
     project_binding_path,
 )
 from zero_workflow.discovery import discover_environment
+from zero_workflow.errors import SecurityBoundaryError, ZeroWorkflowError
 from zero_workflow.state import init_project
 
 
@@ -46,24 +47,31 @@ class BindingsAndDiscoveryTest(unittest.TestCase):
             self.assertIsNone(slot["model"])
 
     def test_per_host_isolation_on_same_shared_repo(self) -> None:
-        bind_role("antigravity", "brain", "native", "gemini-pro", root=self.root)
-        bind_role("antigravity", "builder", "codex-cli", "gpt-5.4", root=self.root)
-        bind_role("codex", "brain", "native", "gpt-6-astra", root=self.root)
+        bind_role("antigravity", "brain", "native", "model-a", root=self.root)
+        bind_role("antigravity", "builder", "codex-cli", "model-b", root=self.root)
+        bind_role("codex", "brain", "native", "model-c", root=self.root)
         bind_role("claude-code", "brain", "native", "opus", root=self.root)
 
         agy = load_bindings("antigravity", root=self.root)
         cdx = load_bindings("codex", root=self.root)
         cld = load_bindings("claude-code", root=self.root)
 
-        self.assertEqual(agy["slots"]["brain"]["model"], "gemini-pro")
+        self.assertEqual(agy["slots"]["brain"]["model"], "model-a")
         self.assertEqual(agy["slots"]["builder"]["engine"], "codex-cli")
-        self.assertEqual(cdx["slots"]["brain"]["model"], "gpt-6-astra")
+        self.assertEqual(cdx["slots"]["brain"]["model"], "model-c")
         self.assertIsNone(cdx["slots"]["builder"]["engine"])
         self.assertEqual(cld["slots"]["brain"]["model"], "opus")
 
         self.assertTrue(project_binding_path(self.root, "antigravity").is_file())
         self.assertTrue(project_binding_path(self.root, "codex").is_file())
         self.assertTrue(project_binding_path(self.root, "claude-code").is_file())
+
+    def test_bind_rejects_readonly_escalation_and_invalid_effort(self) -> None:
+        for role in ("researcher", "reviewer"):
+            with self.assertRaises(SecurityBoundaryError):
+                bind_role("antigravity", role, "native", "inherit", mode="workspace-write", root=self.root)
+        with self.assertRaises(ZeroWorkflowError):
+            bind_role("antigravity", "builder", "codex-cli", "model-b", reasoning_effort='high" bad', root=self.root)
 
     def test_discovery_returns_honest_structure_for_all_hosts(self) -> None:
         for host in ("antigravity", "claude-code", "codex"):

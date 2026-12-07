@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import copy
+import re
 from pathlib import Path
 from typing import Any
 
 from . import REQUIRED_ROLES, SUPPORTED_ENGINES, SUPPORTED_HOSTS, VALID_MODES, VALID_ROLES
-from .errors import ZeroWorkflowError
+from .errors import SecurityBoundaryError, ZeroWorkflowError
 from .paths import (
     atomic_write_json,
     ensure_within,
@@ -16,6 +17,10 @@ from .paths import (
     user_global_home,
     utc_now,
 )
+
+
+READ_ONLY_ROLES = ("researcher", "reviewer")
+EFFORT_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
 
 
 def _blank_template(host: str) -> dict[str, Any]:
@@ -103,6 +108,14 @@ def bind_role(
         raise ZeroWorkflowError("Model identifier must be non-empty.")
     if mode is not None and mode not in VALID_MODES:
         raise ZeroWorkflowError(f"Unsupported mode '{mode}'. Valid: {', '.join(VALID_MODES)}")
+    if role in READ_ONLY_ROLES and mode is not None and mode != "read-only":
+        raise SecurityBoundaryError(f"Role '{role}' is strictly read-only and cannot be bound with mode '{mode}'.")
+    if reasoning_effort is not None:
+        cleaned_effort = reasoning_effort.strip()
+        if cleaned_effort and not EFFORT_PATTERN.match(cleaned_effort):
+            raise ZeroWorkflowError(
+                f"Invalid reasoning_effort '{reasoning_effort}'. Use only ASCII letters, digits, '.', '_', or '-'."
+            )
     if scope not in ("both", "project", "global"):
         raise ZeroWorkflowError("Scope must be 'both', 'project', or 'global'.")
 

@@ -42,6 +42,7 @@ python cli/zero_workflow.py discover --host antigravity --json
 
 ```bash
 python cli/zero_workflow.py bind --host antigravity --role brain --engine native --model inherit
+python cli/zero_workflow.py bind --host antigravity --role researcher --engine native --model inherit --mode read-only
 python cli/zero_workflow.py bind --host antigravity --role builder --engine native --model inherit
 python cli/zero_workflow.py bind --host antigravity --role reviewer --engine native --model inherit --mode read-only
 ```
