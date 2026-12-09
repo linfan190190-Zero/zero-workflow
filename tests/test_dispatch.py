@@ -53,14 +53,20 @@ class DispatchSafetyTest(unittest.TestCase):
         self.assertIn("--disable-slash-commands", c_cmd)
         self.assertIn("--no-session-persistence", c_cmd)
 
-        x_cmd = build_cli_command("codex-cli", "codex.exe", "model-b", "read-only", self.repo, 300)
+        x_cmd = build_cli_command("codex-cli", "codex.exe", "model-b", "read-only", self.repo, 300, reasoning_effort="low")
         self.assertIn("read-only", x_cmd)
         self.assertIn("--ephemeral", x_cmd)
+        self.assertIn("--skip-git-repo-check", x_cmd)
+        self.assertLess(x_cmd.index("-a"), x_cmd.index("exec"))
+        self.assertIn('model_reasoning_effort="low"', x_cmd)
         self.assertEqual(x_cmd[-1], "-")
 
-        a_cmd = build_cli_command("agy-cli", "agy.exe", "model-a", "read-only", self.repo, 300)
+        a_cmd = build_cli_command("agy-cli", "agy.exe", "model-a", "read-only", self.repo, 300, reasoning_effort="high", prompt="Check repo")
         self.assertIn("--sandbox", a_cmd)
         self.assertIn("plan", a_cmd)
+        self.assertIn("--effort", a_cmd)
+        self.assertIn("high", a_cmd)
+        self.assertEqual(a_cmd[-1], "-p=Check repo")
 
         with self.assertRaises(ZeroWorkflowError):
             build_cli_command("codex-cli", "codex.exe", "model-b", "read-only", self.repo, 300, reasoning_effort='high"\nfoo')
@@ -143,6 +149,34 @@ class DispatchSafetyTest(unittest.TestCase):
         self.assertFalse(res_to["ok"])
         self.assertEqual(res_to["error_kind"], "timeout")
         self.assertEqual(res_to["fallback_recommended"], "native")
+
+    def test_effort_override_and_cross_engine_effort_isolation(self) -> None:
+        bind_role("antigravity", "builder", "codex-cli", "model-b", reasoning_effort="ultra", binary_path=str(self.fake_bin), root=self.repo)
+        # Explicit --effort override works for one-off dispatches
+        res_same = dispatch_worker(
+            self.repo,
+            "antigravity",
+            "builder",
+            "Quick task",
+            effort_override="low",
+            dry_run=True,
+        )
+        self.assertEqual(res_same["reasoning_effort"], "low")
+        self.assertIn('model_reasoning_effort="low"', res_same["command"])
+
+        # Switching engine without --effort does not leak the old engine's incompatible effort level
+        res_other = dispatch_worker(
+            self.repo,
+            "antigravity",
+            "builder",
+            "Quick task",
+            engine_override="agy-cli",
+            model_override="model-a",
+            binary_override=str(self.fake_bin),
+            dry_run=True,
+        )
+        self.assertIsNone(res_other["reasoning_effort"])
+        self.assertNotIn("--effort", res_other["command"])
 
 
 if __name__ == "__main__":

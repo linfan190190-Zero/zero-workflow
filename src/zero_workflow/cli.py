@@ -149,6 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_disp.add_argument("--engine", choices=SUPPORTED_ENGINES)
     p_disp.add_argument("--model")
     p_disp.add_argument("--mode", choices=("read-only", "workspace-write"))
+    p_disp.add_argument("--effort", dest="reasoning_effort")
     p_disp.add_argument("--binary")
     p_disp.add_argument("--worktree", help="Optional isolated Git worktree directory for parallel builds")
     p_disp.add_argument("--timeout", type=int, default=600)
@@ -317,6 +318,7 @@ def main(argv: list[str] | None = None) -> int:
                 engine_override=args.engine,
                 model_override=args.model,
                 mode_override=args.mode,
+                effort_override=args.reasoning_effort,
                 binary_override=args.binary,
                 worktree_path=wt,
                 timeout=args.timeout,

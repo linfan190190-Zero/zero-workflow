@@ -96,8 +96,8 @@ def _probe_agy_cli_models(agy_bin: str | None) -> tuple[list[str], str]:
         cleaned = line.strip().lstrip("-*•").strip()
         if not cleaned or cleaned.lower().startswith(("available models", "models:", "id ", "---", "===")):
             continue
-        # Take the model identifier / readable name
-        token = cleaned.split("  ")[0].strip()
+        # Take the model identifier before tab or multi-space display columns
+        token = re.split(r"\t|\s{2,}", cleaned, maxsplit=1)[0].strip()
         if token and token not in found_lines:
             found_lines.append(token)
     return found_lines[:30], ("agy_cli_models" if found_lines else "agy_models_unparsed")

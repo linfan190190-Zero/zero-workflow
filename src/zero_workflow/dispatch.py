@@ -71,6 +71,7 @@ def build_cli_command(
     timeout: int,
     reasoning_effort: str | None = None,
     max_budget_usd: float | None = None,
+    prompt: str | None = None,
 ) -> list[str]:
     """Construct exact, shell-free, Windows-safe headless command arrays with hard read-only locks."""
     if mode not in ("read-only", "workspace-write"):
@@ -104,11 +105,12 @@ def build_cli_command(
     if engine == "codex-cli":
         cmd = [
             binary,
+            "-a",
+            "never",
             "exec",
             "--json",
             "--ephemeral",
-            "-a",
-            "never",
+            "--skip-git-repo-check",
             "-C",
             str(cwd),
             "-m",
@@ -124,7 +126,6 @@ def build_cli_command(
     if engine == "agy-cli":
         cmd = [
             binary,
-            "-p",
             "--output-format",
             "json",
             "--print-timeout",
@@ -136,6 +137,10 @@ def build_cli_command(
         ]
         if mode == "read-only":
             cmd.append("--sandbox")
+        if reasoning_effort:
+            cmd.extend(["--effort", reasoning_effort])
+        if prompt is not None:
+            cmd.append(f"-p={prompt}")
         return cmd
 
     raise ZeroWorkflowError(f"Unsupported external engine: {engine}")
@@ -183,6 +188,47 @@ def _append_dispatch_log(root: Path, host: str, entry: dict[str, Any]) -> None:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def _run_subprocess_tree(
+    cmd: list[str],
+    *,
+    input_text: str | None,
+    timeout: int,
+    cwd: str,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Run a child command without a shell and terminate its full process tree on timeout."""
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        shell=False,
+        cwd=cwd,
+        env=env,
+    )
+    try:
+        stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                shell=False,
+                check=False,
+            )
+        else:
+            proc.kill()
+        try:
+            proc.communicate(timeout=5)
+        except Exception:
+            pass
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout)
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout=stdout, stderr=stderr)
+
+
 def dispatch_worker(
     root: Path,
     host: str,
@@ -191,6 +237,7 @@ def dispatch_worker(
     engine_override: str | None = None,
     model_override: str | None = None,
     mode_override: str | None = None,
+    effort_override: str | None = None,
     binary_override: str | None = None,
     worktree_path: Path | None = None,
     timeout: int = 600,
@@ -213,10 +260,16 @@ def dispatch_worker(
 
     bindings = load_bindings(host, root=root)
     slot = bindings.get("slots", {}).get(role, {})
-    engine = engine_override or slot.get("engine")
+    bound_engine = slot.get("engine")
+    engine = engine_override or bound_engine
     model = model_override or slot.get("model")
     mode = mode_override or slot.get("mode") or ("read-only" if role in ("researcher", "reviewer") else "workspace-write")
-    effort = slot.get("reasoning_effort")
+    if effort_override is not None:
+        effort = effort_override
+    elif engine_override and engine_override != bound_engine:
+        effort = None
+    else:
+        effort = slot.get("reasoning_effort")
     binary_hint = binary_override or slot.get("binary_path")
 
     if not engine or not model:
@@ -249,7 +302,9 @@ def dispatch_worker(
     if not exec_cwd.is_dir():
         raise ZeroWorkflowError(f"Execution directory does not exist: {exec_cwd}")
 
+    full_prompt = compose_worker_prompt(role, task_prompt)
     binary = binary_hint if (dry_run and binary_hint) else resolve_engine_binary(engine, binary_hint)
+    prompt_arg = (f"<prompt:{len(full_prompt)} chars>" if dry_run else full_prompt) if engine == "agy-cli" else None
     cmd = build_cli_command(
         engine=engine,
         binary=binary,
@@ -259,8 +314,8 @@ def dispatch_worker(
         timeout=timeout,
         reasoning_effort=effort,
         max_budget_usd=max_budget_usd,
+        prompt=prompt_arg,
     )
-    full_prompt = compose_worker_prompt(role, task_prompt)
 
     child_env = dict(os.environ)
     child_env[WORKER_ENV_FLAG] = "1"
@@ -274,6 +329,7 @@ def dispatch_worker(
             "role": role,
             "engine": engine,
             "model": model,
+            "reasoning_effort": effort,
             "mode": mode,
             "cwd": str(exec_cwd),
             "command": cmd,
@@ -286,18 +342,26 @@ def dispatch_worker(
             },
         }
 
-    exec_fn = runner or subprocess.run
+    stdin_payload = None if engine == "agy-cli" else full_prompt
     start = time.monotonic()
 
     def _run_once() -> subprocess.CompletedProcess[str]:
-        return exec_fn(
+        if runner is not None:
+            return runner(
+                cmd,
+                input=stdin_payload,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                capture_output=True,
+                shell=False,
+                timeout=timeout,
+                cwd=str(exec_cwd),
+                env=child_env,
+            )
+        return _run_subprocess_tree(
             cmd,
-            input=full_prompt,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=True,
-            shell=False,
+            input_text=stdin_payload,
             timeout=timeout,
             cwd=str(exec_cwd),
             env=child_env,
@@ -362,6 +426,7 @@ def dispatch_worker(
         "role": role,
         "engine": engine,
         "model": model,
+        "reasoning_effort": effort,
         "mode": mode,
         "returncode": proc.returncode,
         "elapsed_seconds": elapsed,
