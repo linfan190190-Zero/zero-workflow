@@ -34,7 +34,9 @@ async function change(data){
  return D;
 }
 async function refresh(force=false){
- const [state,environment]=await Promise.all([request('state'),request('desktop')]);
+ const read=beginDesktopRead();
+ const [state,result]=await Promise.all([request('state'),read.response]);
+ const environment=read.apply(result,{workspace:true});
  setLanguage(environment.language);
  applyState({...state,...environment});
  if(view==='book')await loadBook();

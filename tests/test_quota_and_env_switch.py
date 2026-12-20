@@ -463,6 +463,46 @@ class AuditRegressionTest(unittest.TestCase):
         self._call("switch", client=1, ref=ref_b)
         self.assertEqual(json.loads(settings.read_text(encoding="utf-8"))["env"]["DEMO_API_KEY"], "private-B")
 
+    def test_codex_inherited_config_is_not_login_and_manual_edits_survive(self):
+        config = self.codex / "config.toml"
+        config.write_text('model = "first"', encoding="utf-8")
+        created = self._call("add", name="B", env_mode="live", switch_now=True)
+        a, b = box_summary()["clients"][0]["accounts"]
+        self.assertTrue(created["is_fresh_blank_slot"])
+        self.assertIn("first", config.read_text(encoding="utf-8"))
+        self.assertFalse(self._call("switch", ref=a["ref"])["is_fresh_blank_slot"])
+        config.write_text('model = "second"', encoding="utf-8")
+        self.assertTrue(self._call("switch", ref=b["ref"])["is_fresh_blank_slot"])
+        self.assertIn("second", config.read_text(encoding="utf-8"))
+        self.assertFalse((self.codex / "auth.json").exists())
+        config.write_text('model = "custom"', encoding="utf-8")
+        self._call("switch", ref=a["ref"])
+        config.write_text('model = "third"', encoding="utf-8")
+        self.assertTrue(self._call("switch", ref=b["ref"])["is_fresh_blank_slot"])
+        self.assertIn("custom", config.read_text(encoding="utf-8"))
+        (self.codex / "auth.json").write_text('{"tokens":{"account_id":"acctB"}}', encoding="utf-8")
+        self._call("switch", ref=a["ref"])
+        self.assertFalse(self._call("switch", ref=b["ref"])["is_fresh_blank_slot"])
+
+    def test_claude_inherited_settings_and_mcp_do_not_skip_login(self):
+        settings = self.user / ".claude/settings.json"
+        cli = self.user / ".claude.json"
+        settings.parent.mkdir()
+
+        def configure(value):
+            settings.write_text(json.dumps({"env": {"MODE": value}}), encoding="utf-8")
+            cli.write_text(json.dumps({"mcpServers": {"demo": {"command": value}}}), encoding="utf-8")
+
+        configure("first")
+        self._call("add", client=1, name="B", env_mode="live", switch_now=False)
+        a, b = box_summary()["clients"][1]["accounts"]
+        for expected in ("first", "second"):
+            self.assertTrue(self._call("switch", client=1, ref=b["ref"])["is_fresh_blank_slot"])
+            self.assertEqual(json.loads(settings.read_text(encoding="utf-8"))["env"]["MODE"], expected)
+            self.assertEqual(json.loads(cli.read_text(encoding="utf-8"))["mcpServers"]["demo"]["command"], expected)
+            self._call("switch", client=1, ref=a["ref"])
+            configure("second")
+
     def test_repeated_blank_switches_and_stale_snapshot_flag(self):
         self._call("add", client=2, name="B", env_mode="live", switch_now=False)
         a, b = box_summary()["clients"][2]["accounts"]

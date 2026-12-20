@@ -13,6 +13,16 @@ function systemText(value){
  if(!english||!value)return value;
  if(Object.hasOwn(translations,value))return translations[value];
  if(!/[一-鿿]/u.test(value))return value;
+ if(value.startsWith('切换环境失败（')&&value.includes('），原账号快照保存在 ')){
+  const path=value.split('），原账号快照保存在 ').pop().replace(/。$/,'');
+  return 'Switch failed and rollback was incomplete. Original account snapshot: '+path;
+ }
+ if(value.startsWith('切换环境时发生异常，已自动回滚到原账号：'))return 'Switch failed. The original account was restored.';
+ if(value.startsWith('保存当前账号环境失败，未执行切换：'))return 'Could not save the current account. No switch was made.';
+ if(value.startsWith('目标账号的本地环境快照损坏或不完整，已保留当前环境：'))return 'The target snapshot is damaged or incomplete. The current environment was kept.';
+ if(value.startsWith('不支持的平台：'))return 'Unsupported platform: '+value.slice(7);
+ if(value.endsWith(' 是否已退出，已安全中止操作。'))return 'Could not confirm that the client quit. The operation was stopped safely.';
+ if(value.endsWith(' 进程无法自动关闭，请先手动退出客户端后重试。'))return 'Some processes are still running. Quit the client manually and retry.';
  if(value.startsWith('已归档 '))return 'Preferences backed up.';
  if(value.startsWith('已恢复 '))return 'Preferences restored.';
  return 'Unable to verify this operation. Check the account or project and try again.';
@@ -78,7 +88,38 @@ const translations=Object.freeze({
   "同 IP 提醒": "Same IP",
   "与以下账号共用出口 IP：": "Shares outbound IP with: ",
   "独立环境已就绪": "Isolated environment ready",
-  "旧版独立 CLI 账号需先迁移，请保留原账号数据。": "Keep the original CLI profile data. Migrate the legacy profile before switching.",
+  "旧版独立 CLI 环境暂不支持整机切换，请保留原账号数据。": "Legacy CLI profiles do not support system-wide switching. Keep the original account data.",
+  "当前处于旧版独立 CLI 账号，不支持整机环境切换。": "The active legacy CLI profile does not support system-wide switching.",
+  "目标账号包含旧版独立 CLI 目录（cli/），不支持整机环境切换。": "The target has a legacy CLI directory (cli/) and cannot be switched system-wide.",
+  "当前账号包含旧版独立 CLI 目录（cli/），禁止用整机快照覆盖。": "The current account has a legacy CLI directory (cli/). A system-wide snapshot cannot overwrite it.",
+  "旧版账号记录与独立 CLI 账号分开管理，不支持此操作。": "Legacy records are managed separately from CLI profiles and do not support this action.",
+  "系统凭据检查未完成，如客户端仍显示旧账号请在应用内退出后重新登录。": "Could not check system credentials. If the previous account still appears, sign out in the app and sign in again.",
+  "部分系统凭据未能自动清除，如客户端仍显示旧账号请在应用内退出。": "Some system credentials could not be cleared. If the previous account still appears, sign out in the app.",
+  "无效的账号槽位标识。": "Invalid account slot ID.",
+  "目标账号的本地环境快照清单缺失或已损坏，已保留当前环境。": "The target snapshot manifest is missing or damaged. The current environment was kept.",
+  "目标账号目录存在残缺快照文件（缺少清单），为防数据丢失已保留当前环境。": "The target snapshot has no manifest. The current environment was kept to prevent data loss.",
+  "空快照中存在未登记的文件。": "The empty snapshot contains unlisted files.",
+  "部分共享配置未能提前同步，原有共享目录将保持原地不变。": "Some shared settings could not be synced. Existing shared folders will stay in place.",
+  "部分共享配置恢复受限，请检查 Skills 与 MCP 目录。": "Some shared settings could not be restored. Check the Skills and MCP folders.",
+  "暂未确认 CLI 登录状态。": "CLI sign-in has not been confirmed.",
+  "请检查账号名称和备注。": "Check the account name and notes.",
+  "未能检测出口 IP。请检查网络连接、代理地址和端口后重试。": "Could not detect the public IP. Check your connection, proxy address and port, then retry.",
+  "请先选择账号。": "Select an account first.",
+  "已删除本机账号记录": "Local account record deleted",
+  "已更新账号": "Account updated",
+  "请确认账号操作。": "Confirm this account action.",
+  "已启用该账号管理": "Account management enabled",
+  "仅支持重置 Zero Dex 管理的独立 CLI 账号。": "Only separate CLI profiles managed by Zero Dex can be reset.",
+  "无法重置当前正在使用的账号，请先切换到其他账号。": "Switch to another account before resetting this one.",
+  "请先恢复已归档的账号。": "Restore the archived account first.",
+  "当前环境不支持实时额度查询。": "Live quota is unavailable in this environment.",
+  "已经是当前正在使用的账号。": "This account is already active.",
+  "目标账号不存在，请刷新列表。": "The target account no longer exists. Refresh the list.",
+  "请确认退出 CLI 登录。": "Confirm CLI sign-out.",
+  "只能退出当前使用的共享登录。": "Only the active shared session can be signed out.",
+  "请先选择要归档的独立 CLI 账号。": "Select the CLI profile to archive first.",
+  "请先选择要恢复到的独立 CLI 账号。": "Select the CLI profile to restore first.",
+  "无法直接恢复到当前正在使用的账号，请先切换到其他账号。": "Switch to another account before restoring this one.",
   "可用": "Ready",
   "打开": "Open",
   "启动": "Start",

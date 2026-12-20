@@ -1,7 +1,7 @@
 {
   "name": "zero-workflow",
   "displayName": "Zero Workflow",
-  "version": "2.6.1",
+  "version": "2.6.2",
   "description": "七项工作流能力，由用户自主选择。普通聊天保持静默。",
   "suggestedPrompts": [
     "看看 Zero Workflow 有哪些能力",

@@ -1,4 +1,24 @@
 "use strict";
+// Workspace and account refreshes share one registry, but clients change independently.
+let desktopSeq=0, appliedBoxSeq=0;
+function beginDesktopRead(){
+ const seq=++desktopSeq, sources=D.clients?.slice()||[];
+ return {
+  response:request('desktop'),
+  apply({box,clients,...environment},{workspace=false,switchedIndex}={}){
+   if(seq>appliedBoxSeq){
+    D.box=box;
+    appliedBoxSeq=seq;
+   }
+   if(workspace){
+    D.clients=clients.map((client,i)=>sources[i]===D.clients?.[i]?client:D.clients[i]);
+   }else if(switchedIndex!==undefined&&sources[switchedIndex]===D.clients[switchedIndex]){
+    D.clients[switchedIndex]=clients[switchedIndex];
+   }
+   return environment;
+  }
+ };
+}
 const accountUI=(()=>{
  let logoutEmail,cleanupTicket,activeTab=0,pending,watch=null,pendingOp=null,ipLoading=false;
  const quotaBusy=new Set(), lastAutoRefresh=new Map();
@@ -125,7 +145,10 @@ const accountUI=(()=>{
   if(view==='box'&&box===clientIdx)draw();
   try{
    const res=await post({action:'profile-quota',client:clientIdx,scope,ref,force:true,confirm:true});
-   if(source!==D.clients[clientIdx])return;
+   if(source!==D.clients[clientIdx]){
+    await reload();
+    return;
+   }
    const results=res.results||{};
    const activeAcct=(D.box?.clients?.[clientIdx]?.accounts||[]).find(r=>!r.legacy&&r.active);
    const liveQ=results[activeAcct?.ref]||results.current;
@@ -198,7 +221,7 @@ const accountUI=(()=>{
    st==='standby_need_login'?tr("待登录"):tr("独立环境已就绪");
   const email=identity(r);
   const legacyHint=r.mode==='private'||(!r.active&&current().mode==='private')
-   ?tr("旧版独立 CLI 账号需先迁移，请保留原账号数据。"):'';
+   ?tr("旧版独立 CLI 环境暂不支持整机切换，请保留原账号数据。"):'';
   const meta=[email&&email!==accountName(r)?email:'',stateLabel,legacyHint].filter(Boolean).join(' · ');
 
   const badges=[];
@@ -343,7 +366,7 @@ const accountUI=(()=>{
  function showSwitchComplete(res){
   const fresh=!!res.is_fresh_blank_slot;
   const sharedOk=res.shared_preserved!==false;
-  const warn=res.warnings?.length?'<p class="problem">'+safe(res.warnings.join(' '))+'</p>':'';
+  const warn=res.warnings?.length?'<p class="problem">'+safe(res.warnings.map(systemText).join(' '))+'</p>':'';
   const c=client();
   if(fresh){
    const btns=(c.desktop?btn('box-launch-after',tr("打开 ")+names[box]+tr(" 登录"),'btn primary'):'')+
@@ -422,11 +445,9 @@ const accountUI=(()=>{
  }
 
  async function reload(switchedIndex){
-  const sources=D.clients.slice();
-  const result=await request('desktop');
-  if(sources.some((c,i)=>c!==D.clients[i]))return;
-  if(switchedIndex!==undefined)D.clients[switchedIndex]=result.clients[switchedIndex];
-  D.box=result.box;draw();
+  const read=beginDesktopRead();
+  read.apply(await read.response,{switchedIndex});
+  draw();
  }
 
  async function triggerLogin(r){

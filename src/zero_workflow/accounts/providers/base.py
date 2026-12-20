@@ -163,7 +163,14 @@ class LayeredProvider(ProviderContract):
     def inspect_extra_shared(self, shared_dir: Path) -> List[Dict[str, Any]]:
         return []
 
-    def apply_extra_shared(self, shared_dir: Path) -> List[str]:
+    def has_login_material(self) -> bool:
+        """Check for stored sign-in data. Only a client probe can verify a session."""
+        return False
+
+    def inherited_configs(self) -> Dict[str, Path]:
+        return {}
+
+    def apply_extra_shared(self, shared_dir: Path, *, refresh=frozenset()) -> List[str]:
         return []
 
     def extra_archive_sources(self) -> List[Tuple[str, Path]]:
@@ -449,7 +456,7 @@ class LayeredProvider(ProviderContract):
             touched.append(str(dst))
         return touched
 
-    def apply_shared_assets(self, shared_dir: Path) -> List[str]:
+    def apply_shared_assets(self, shared_dir: Path, *, refresh=frozenset()) -> List[str]:
         self.register_managed_paths()
         touched: List[str] = []
         if not shared_dir.exists():
@@ -464,7 +471,7 @@ class LayeredProvider(ProviderContract):
             if src.is_file():
                 copy_file_safe(src, dst, self.path_guard)
                 touched.append(str(dst))
-        touched.extend(self.apply_extra_shared(shared_dir))
+        touched.extend(self.apply_extra_shared(shared_dir, refresh=refresh))
         return touched
 
     def restore_from_archive(self, archive_dir: Path, manifest: Dict[str, Any]) -> List[str]:

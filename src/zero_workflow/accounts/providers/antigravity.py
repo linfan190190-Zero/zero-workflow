@@ -194,7 +194,15 @@ class AntigravityProvider(LayeredProvider):
         servers = (data or {}).get("mcpServers", {})
         return [{"name": "MCP 配置（已脱敏）", "kind": "json", "file_count": len(servers), "bytes": mp.stat().st_size, "preview": sorted(servers.keys())}]
 
-    def apply_extra_shared(self, shared_dir: Path) -> List[str]:
+    def has_login_material(self) -> bool:
+        return ((self.agy_cli_dir / "jetski_state.pbtxt").is_file()
+                or (self.agy_home_dir / "antigravity_state.pbtxt").is_file()
+                or (self.desktop_roaming_dir / "credential-user-scope").exists())
+
+    def inherited_configs(self) -> Dict[str, Path]:
+        return {"mcp": self.gemini_config_dir / "mcp_config.json"}
+
+    def apply_extra_shared(self, shared_dir: Path, *, refresh=frozenset()) -> List[str]:
         mp = shared_dir / "mcp_config_sanitized.json"
         if not mp.is_file():
             return []
@@ -206,7 +214,8 @@ class AntigravityProvider(LayeredProvider):
             return []
         dst = self.gemini_config_dir / "mcp_config.json"
         current = read_json_strict(dst) or {}
-        current["mcpServers"] = merge_mcp_servers(current.get("mcpServers"), safe_shared)
+        existing = None if dst in refresh else current.get("mcpServers")
+        current["mcpServers"] = merge_mcp_servers(existing, safe_shared)
         write_json_atomic(dst, current, self.path_guard)
         return [str(dst)]
 

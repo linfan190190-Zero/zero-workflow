@@ -335,11 +335,23 @@ class ClaudeProvider(LayeredProvider):
                 items.append({"name": title, "kind": "json", "file_count": len(servers), "bytes": mp.stat().st_size, "preview": sorted(servers.keys())})
         return items
 
-    def apply_extra_shared(self, shared_dir: Path) -> List[str]:
+    def has_login_material(self) -> bool:
+        creds, _ = read_json_inspect(self.claude_home_dir / ".credentials.json")
+        root, _ = read_json_inspect(self.claude_root_json)
+        return bool((creds or {}).get("claudeAiOauth") or (root or {}).get("oauthAccount"))
+
+    def inherited_configs(self) -> Dict[str, Path]:
+        paths = {"settings": self.claude_home_dir / "settings.json", "cli": self.claude_root_json,
+                 "desktop": self.roaming_desktop_dir / "claude_desktop_config.json"}
+        for package in self.discover_msix_packages():
+            paths[package.name] = package / "LocalCache/Roaming/Claude/claude_desktop_config.json"
+        return paths
+
+    def apply_extra_shared(self, shared_dir: Path, *, refresh=frozenset()) -> List[str]:
         touched: List[str] = []
         sp = shared_dir / "settings_sanitized.json"
         dst = self.claude_home_dir / "settings.json"
-        if sp.is_file() and not dst.exists():
+        if sp.is_file() and (not dst.exists() or dst in refresh):
             sanitized = read_json_strict(sp)
             if sanitized is not None:
                 write_json_atomic(dst, sanitize_settings_json(sanitized), self.path_guard)
@@ -352,7 +364,8 @@ class ClaudeProvider(LayeredProvider):
                 safe_shared_mcp, _ = sanitize_mcp_servers(raw_shared_mcp)
                 if safe_shared_mcp:
                     current_root = read_json_strict(self.claude_root_json) or {}
-                    merged = merge_mcp_servers(current_root.get("mcpServers"), safe_shared_mcp)
+                    existing = None if self.claude_root_json in refresh else current_root.get("mcpServers")
+                    merged = merge_mcp_servers(existing, safe_shared_mcp)
                     if merged != current_root.get("mcpServers"):
                         current_root["mcpServers"] = merged
                         write_json_atomic(self.claude_root_json, current_root, self.path_guard)
@@ -373,7 +386,8 @@ class ClaudeProvider(LayeredProvider):
                             candidate_paths.append(sp_path)
                     for cfg_path in candidate_paths:
                         current_cfg = read_json_strict(cfg_path) or {}
-                        merged = merge_mcp_servers(current_cfg.get("mcpServers"), safe_d_servers)
+                        existing = None if cfg_path in refresh else current_cfg.get("mcpServers")
+                        merged = merge_mcp_servers(existing, safe_d_servers)
                         if merged != current_cfg.get("mcpServers"):
                             current_cfg["mcpServers"] = merged
                             write_json_atomic(cfg_path, current_cfg, self.path_guard)

@@ -194,13 +194,22 @@ class CodexProvider(LayeredProvider):
             return [{"name": "config.toml（模型/MCP/插件配置）", "kind": "toml", "file_count": 1, "bytes": cfg_p.stat().st_size, "preview": []}]
         return []
 
-    def apply_extra_shared(self, shared_dir: Path) -> List[str]:
+    def has_login_material(self) -> bool:
+        auth, _ = read_json_inspect(self.codex_home_dir / "auth.json")
+        return bool(auth and any(auth.get(k) for k in (
+            "tokens", "OPENAI_API_KEY", "email", "account_email", "user_email"
+        )))
+
+    def inherited_configs(self) -> Dict[str, Path]:
+        return {"config": self.codex_home_dir / "config.toml"}
+
+    def apply_extra_shared(self, shared_dir: Path, *, refresh=frozenset()) -> List[str]:
         cfg_shared = shared_dir / "config_sanitized.toml"
         if not cfg_shared.is_file():
             return []
         dst_cfg = self.codex_home_dir / "config.toml"
         # 目标账号已从隔离快照恢复自己的完整 config.toml（含自有 API_KEY 等配置）时，不以脱敏版覆盖
-        if dst_cfg.is_file() and not dst_cfg.is_symlink():
+        if dst_cfg.is_file() and dst_cfg not in refresh:
             return []
         copy_file_safe(cfg_shared, dst_cfg, self.path_guard)
         return [str(dst_cfg)]

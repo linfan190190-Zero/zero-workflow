@@ -1,4 +1,4 @@
-# Zero Dex 2.6.1 · Zero Workflow
+# Zero Dex 2.6.2 · Zero Workflow
 
 让 Agent 按用户选定的工作方式接续项目。Python 3.10+，仅标准库，无需云服务。支持 Windows / macOS / Linux 与 Codex、Claude Code 和 Antigravity。项目工作流与本机账号管理独立。单纯打开面板不会切换账号或复制聊天记录。
 
@@ -17,6 +17,7 @@
 - 「经验库」支持项目和个人通用两种范围。将已验证的项目经验复制到个人库前务必检查所有字段、去除敏感信息。归档后可恢复。
 - 右上角切换简体中文和 English。语言偏好保存在本机，项目名称、经验正文和 Agent 规则保持原样。左下角保留版本号与明暗主题切换。
 - 「账号管理」支持 Codex、Claude Code 与 Antigravity 多账号独立环境切换与实时额度监控。新增账号或一键切换时，会自动保存当前账号快照、同步切换桌面端与命令行登录态，并静默保留 Skills、Plugins、Rules 与 MCP 配置；切换完成后可直接复制当前项目的「项目记忆」交接进度无缝继续工作。
+- 未登录的账号再次切入时仍会提示登录。自动继承的配置只有在文件保持原样时才会更新。旧版独立 CLI 环境暂不支持整机切换，请保留原账号数据。
 - 「出口记录」用于记录检测时本机系统代理或 Clash 等分流工具的实际出口 IP、国家地区与检测时间，不修改系统代理或客户端网络配置。
 - 「已归档」存放暂时闲置的归档账号并保留本地环境数据，可随时恢复或删除。只要不是当前正在使用的账号，任何账号（包括首个默认账号）均可归档或删除。
 - 「继续工作」从已开启项目记忆的任务读取最后保存的进度。可预览并复制交接内容到新对话，未记录的对话无法恢复。切换账号前建议让 Agent 更新进度。
@@ -112,7 +113,7 @@ restore-config 恢复迁移前的配置，另备份当前配置。记录、交�
 
 ```sh
 python -B -m unittest discover -s tests -v
-python -B cli/package_dex.py "Zero Dex 2.6.1.zip"
+python -B cli/package_dex.py "Zero Dex 2.6.2.zip"
 ```
 
 账号面板的前端回归测试可用 Node.js 运行 `node --test tests/test_account_panel.js`。日常启动面板只需 Python。

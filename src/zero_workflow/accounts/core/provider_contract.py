@@ -86,7 +86,7 @@ class ProviderContract(ABC):
         """恢复账号隔离层；全新空槽位则保持空白态。"""
 
     @abstractmethod
-    def apply_shared_assets(self, shared_dir: Path) -> List[str]:
+    def apply_shared_assets(self, shared_dir: Path, *, refresh=frozenset()) -> List[str]:
         """将共享资产回注到当前活跃环境。"""
 
     @abstractmethod

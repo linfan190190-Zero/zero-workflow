@@ -16,6 +16,7 @@ archive/shared-asset workflows to the user:
 from __future__ import annotations
 
 import getpass
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -187,6 +188,12 @@ def _format_processes(processes: list[dict[str, Any]], fallback_name: str) -> li
     ]
 
 
+def _config_digest(path: Path) -> str | None:
+    if path.is_symlink() or not path.is_file():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def switch_live_environment(
     env: EnvironmentPaths,
     guard: PathGuard,
@@ -195,6 +202,8 @@ def switch_live_environment(
     current_id: str | None,
     target_id: str,
     target_expected_snapshot: bool = False,
+    target_inherited: dict[str, str] | None = None,
+    target_auth_state: str = "",
     auto_close: bool = False,
     force_close: bool = False,
     clear_credentials: bool = True,
@@ -311,10 +320,25 @@ def switch_live_environment(
             warnings.extend(_clear_system_credentials(env, provider))
         if target_has_snap:
             provider.restore_isolated_slot(target_slot, plan=restore_plan)
-        if pid == "claude":
-            _restore_macos_claude_keychain(env, guard, target_slot)
+        restored_keychain = pid == "claude" and _restore_macos_claude_keychain(env, guard, target_slot)
+        # A settings-only snapshot is still restorable, but must not skip sign-in.
+        has_login = restored_keychain or provider.has_login_material()
+        needs_login = not has_login and not (target_has_snap and target_auth_state == "in")
+        inherited = {}
         try:
-            provider.apply_shared_assets(shared_dir)
+            # Only a previously seeded, byte-identical file may be replaced.
+            # Missing provenance (including 2.6.1 profiles) preserves the user's copy.
+            configs = provider.inherited_configs() if needs_login else {}
+            previous = target_inherited if isinstance(target_inherited, dict) else {}
+            refresh = {p for key, p in configs.items() if shared_extracted_ok
+                       and previous.get(key) and _config_digest(p) == previous[key]}
+            missing = {p for p in configs.values() if not p.exists() and not p.is_symlink()}
+            written = provider.apply_shared_assets(shared_dir, refresh=refresh)
+            for key, path in configs.items():
+                if path in refresh or (path in missing and str(path) in written):
+                    digest = _config_digest(path)
+                    if digest:
+                        inherited[key] = digest
         except Exception:
             shared_applied_ok = False
             warnings.append("部分共享配置恢复受限，请检查 Skills 与 MCP 目录。")
@@ -323,7 +347,9 @@ def switch_live_environment(
             "needs_close": False,
             "needs_force_close": False,
             "switched": True,
-            "is_fresh_blank_slot": not target_has_snap,
+            "is_fresh_blank_slot": needs_login,
+            "restored_snapshot": target_has_snap,
+            "inherited_configs": inherited,
             "saved_current": saved_current,
             "shared_preserved": shared_extracted_ok and shared_applied_ok,
             "warnings": warnings,

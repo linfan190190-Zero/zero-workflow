@@ -332,7 +332,7 @@ def profile_action(
             if row["id"] == platform.get("active_account_id"):
                 raise ZeroWorkflowError("已经是当前正在使用的账号。")
             if row.get("login_mode") == "private":
-                raise ZeroWorkflowError("旧版独立 CLI 账号需先迁移，请保留原账号数据。")
+                raise ZeroWorkflowError("旧版独立 CLI 环境暂不支持整机切换，请保留原账号数据。")
             auto_close = bool(data.get("auto_close", False))
             force_close = bool(data.get("force_close", False))
             guard.assert_writable(env.data_root)
@@ -342,7 +342,7 @@ def profile_action(
                 if not target_now:
                     raise ZeroWorkflowError("目标账号不存在，请刷新列表。")
                 if target_now.get("login_mode") == "private":
-                    raise ZeroWorkflowError("旧版独立 CLI 账号需先迁移，请保留原账号数据。")
+                    raise ZeroWorkflowError("旧版独立 CLI 环境暂不支持整机切换，请保留原账号数据。")
                 store = AppStore(env.state_file, env.profiles_dir, guard)
                 current_id = platform_now.get("active_account_id")
                 active_row = next(
@@ -376,10 +376,13 @@ def profile_action(
                             if other["id"] == target_now["id"]:
                                 other["status"] = "active"
                                 other["last_used_at"] = utc_now_iso()
-                                other["has_snapshot"] = not sw_res["is_fresh_blank_slot"]
-                                if not other["has_snapshot"]:
+                                other["has_snapshot"] = sw_res["restored_snapshot"]
+                                other["inherited_configs"] = sw_res["inherited_configs"]
+                                if sw_res["is_fresh_blank_slot"]:
                                     other.update(auth_state="pending", verified=False)
                                     other.pop("quota", None)
+                                elif other.get("auth_state") == "pending":
+                                    other["auth_state"] = "unknown"
                         p["active_account_id"] = target_now["id"]
                         p["initialized"] = True
                         return dict(ref=reference(target_now["id"]), name=target_now["name"])
@@ -393,6 +396,8 @@ def profile_action(
                     current_id=current_id,
                     target_id=target_now["id"],
                     target_expected_snapshot=bool(target_now.get("has_snapshot")),
+                    target_inherited=target_now.get("inherited_configs"),
+                    target_auth_state=target_now.get("auth_state", ""),
                     auto_close=auto_close,
                     force_close=force_close,
                     clear_credentials=True,
@@ -487,6 +492,7 @@ def profile_action(
                         created["status"] = "active"
                         created["last_used_at"] = utc_now_iso()
                         created["auth_state"] = "pending"
+                        created["inherited_configs"] = sw_res["inherited_configs"]
                         rows.append(created)
                         for r in rows:
                             if r["id"] == active_id:
