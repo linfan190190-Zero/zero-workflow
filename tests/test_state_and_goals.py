@@ -1,8 +1,10 @@
-"""Tests for Schema 2 continuity state, Goal Anchor locking, and read-only legacy adapters."""
+"""Continuity, goal evidence, recovery and legacy compatibility."""
 
 from __future__ import annotations
 
+import os
 import sys
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,10 +12,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
+from zero_workflow.paths import atomic_write_json, discover_project_root
 from zero_workflow.errors import SecurityBoundaryError, ZeroWorkflowError
 from zero_workflow.goals import confirm_goals, finalize_check, init_goals, inspect_goal_state, record_drift_check
 from zero_workflow.state import (
     checkpoint_workstream,
+    continuity_issues,
+    ensure_continuity,
+    repair_index,
     finish_workstream,
     init_project,
     inspect_capabilities,
@@ -93,10 +99,24 @@ class StateAndGoalsTest(unittest.TestCase):
                 next_action="n",
             )
 
+    def fill_goals(self, wid=None):
+        directory = self.repo if wid is None else self.repo / ".zero-workflow" / "goals" / wid
+        (directory / "MISSION.md").write_text(
+            "## Core goal\nRelease a build\n## Final deliverables\n- [D1] Tested build\n"
+            "## Non-goals\n- [N1] Packaging\n## Project mode\nfinite\n", encoding="utf-8")
+        (directory / "PLAN.md").write_text(
+            "## Current phase\nP1\n## Phases\n- [P1] Verify\n", encoding="utf-8")
+        (directory / "ACCEPTANCE.md").write_text(
+            "## Final acceptance criteria\n- [ ] [A1] Tests pass\n", encoding="utf-8")
+        (self.repo / "verification.txt").write_text("5/5 cases passed", encoding="utf-8")
+
     def test_goal_anchor_confirm_quarantine_and_finalize(self) -> None:
         init_project(self.repo, name="GoalRepo")
         init_goals(self.repo)
         self.assertTrue(inspect_goal_state(self.repo)["quarantined"])
+        with self.assertRaises(ZeroWorkflowError):
+            confirm_goals(self.repo)
+        self.fill_goals()
 
         confirm_goals(self.repo)
         anchor = inspect_goal_state(self.repo)
@@ -117,6 +137,7 @@ class StateAndGoalsTest(unittest.TestCase):
             acceptance=["A1"],
             priority_next="Release v1",
             verdict="aligned",
+            evidence=["verification.txt"],
         )
         self.assertTrue(finalize_check(self.repo)["ready"])
 
@@ -128,9 +149,105 @@ class StateAndGoalsTest(unittest.TestCase):
         with self.assertRaises(ZeroWorkflowError):
             record_drift_check(self.repo, ["D1"], "P1", ["A1"], "Next", "aligned")
 
+    def test_scoped_acceptance_and_new_revision(self):
+        init_project(self.repo)
+        checkpoint_workstream(self.repo, "other", "Unrelated", "g", "s", "n")
+        init_goals(self.repo, "episode")
+        self.fill_goals("episode")
+        confirm_goals(self.repo, "episode")
+        folder = self.repo / ".zero-workflow/goals/episode"
+        acc = folder / "ACCEPTANCE.md"
+        acc.write_text(acc.read_text().replace("[ ]", "[x]"))
+        def audit(phase="P1", item="A1", deliverable="D1", evidence="verification.txt"):
+            record_drift_check(self.repo, [deliverable], phase, [item], "next", "aligned",
+                               evidence=[evidence], workstream_id="episode")
+        with self.assertRaises(ZeroWorkflowError):
+            audit("P999")
+        with self.assertRaises(ZeroWorkflowError):
+            audit(item="A9")
+        with self.assertRaises(ZeroWorkflowError):
+            audit(deliverable="D9")
+        with self.assertRaises(ZeroWorkflowError):
+            audit(evidence="absent.txt")
+        audit()
+        self.assertTrue(finalize_check(self.repo, "episode")["ready"])
+        (self.repo / ".zero-workflow/index.json").unlink()
+        self.assertFalse(finalize_check(self.repo, "episode")["ready"])
+        repair_index(self.repo)
+        self.assertTrue(finalize_check(self.repo, "episode")["ready"])
+        (self.repo / "verification.txt").write_text("changed")
+        self.assertFalse(finalize_check(self.repo, "episode")["ready"])
+        audit()
+        mission = folder / "MISSION.md"
+        mission.write_text(mission.read_text().replace("build", "image"))
+        confirm_goals(self.repo, "episode")
+        self.assertFalse(finalize_check(self.repo, "episode")["ready"])
+
+    def test_authority_guards_and_nested_git(self):
+        (self.repo / "CODEX_STATE.md").write_text("owned")
+        self.assertFalse(init_project(self.repo)["status_writable"])
+        self.assertFalse((self.repo / "PROJECT_STATUS.md").exists())
+        (self.repo / "nested/.git").mkdir(parents=True)
+        with patch.object(Path, "cwd", return_value=self.repo / "nested"):
+            self.assertEqual(discover_project_root(), (self.repo / "nested").resolve())
+
+    def test_force_preserves_original_status_and_backup(self):
+        original = b"Custom header\r\nNotes\r\n"
+        status = self.repo / "PROJECT_STATUS.md"
+        status.write_bytes(original)
+        self.assertFalse(init_project(self.repo)["status_writable"])
+        self.assertTrue(init_project(self.repo, force=True)["status_writable"])
+        self.assertTrue(status.read_bytes().startswith(original))
+        backups = list((self.repo / ".zero-workflow/migration-backups").glob("*.bak"))
+        self.assertEqual([p.read_bytes() for p in backups], [original])
+
+    def test_clear_and_rollback_then_recover_missing_index(self):
+        cfg = init_project(self.repo, name="Name", status_file="Progress.md", handoff_mode="shared")
+        repeated = init_project(self.repo)
+        for key in ("status_file", "handoff_mode", "project_name"):
+            self.assertEqual(cfg[key], repeated[key])
+        def save(**kw):
+            return checkpoint_workstream(self.repo, "same", "Test", "g", "s", "n", **kw)
+        with patch.dict(os.environ, ZERO_WORKFLOW_WORKER="1"):
+            with self.assertRaises(SecurityBoundaryError):
+                save()
+        save(blockers=["wait"])
+        self.assertEqual(save()["workstream"]["blockers"], ["wait"])
+        self.assertEqual(save(blockers=[])["workstream"]["blockers"], [])
+        old = finish_workstream(self.repo, "same", "one")
+        save()
+        new = finish_workstream(self.repo, "same", "two")
+        self.assertNotEqual(old["archive"], new["archive"])
+        self.assertTrue((self.repo / old["archive"]).exists())
+        with patch("zero_workflow.state.render_status_markdown", side_effect=OSError("test")):
+            with self.assertRaises(OSError):
+                save()
+        self.assertFalse(resume_project(self.repo)["active"])
+        self.assertFalse(continuity_issues(self.repo))
+        save()
+        idx = self.repo / ".zero-workflow/index.json"
+        idx.unlink()
+        self.assertTrue(continuity_issues(self.repo))
+        self.assertEqual(repair_index(self.repo, True)["active"], 1)
+        self.assertFalse(idx.exists())
+        self.assertEqual(repair_index(self.repo)["recent"], 2)
+        self.assertFalse(continuity_issues(self.repo))
+
+    def test_goals_without_project_memory(self):
+        cfg = {"schema_version": 3, "project_name": "goals", "modules": {"goals": {"enabled": True}}}
+        atomic_write_json(self.repo / ".zero-workflow/config.json", cfg)
+        with self.assertRaises(ZeroWorkflowError):
+            ensure_continuity(self.repo, cfg)
+        init_goals(self.repo)
+        self.fill_goals()
+        confirm_goals(self.repo)
+        self.assertFalse((self.repo / ".zero-workflow/index.json").exists())
+        self.assertFalse((self.repo / "PROJECT_STATUS.md").exists())
+
     def test_project_mode_aliases_and_template_comment(self) -> None:
         init_project(self.repo, name="StudioRepo")
         init_goals(self.repo)
+        self.fill_goals()
         confirm_goals(self.repo)
         self.assertEqual(inspect_goal_state(self.repo)["mode"], "finite")
 

@@ -2,7 +2,7 @@
 role: researcher
 display_name: 技术调研员 / Technical Researcher (Read-Only)
 mode: read-only
-required: true
+required: false
 description: >-
   Read-only technical researcher (技术调研员) for Zero Workflow. Activate only when delegated by
   the Chief Engineer inside an initialized Zero Workflow project or explicitly requested by the

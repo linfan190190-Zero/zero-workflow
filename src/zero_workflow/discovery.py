@@ -10,20 +10,15 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from . import SUPPORTED_HOSTS
+from . import SUPPORTED_HOSTS, VALID_ROLES
 from .errors import ZeroWorkflowError
-
-WINDOWS_PREFERRED_EXTS = (".cmd", ".exe", ".bat")
-
-CLAUDE_EFFORT_LEVELS = ["low", "medium", "high", "max"]
-CODEX_EFFORT_LEVELS = ["low", "medium", "high", "xhigh"]
-
 
 def _find_binary(names: tuple[str, ...], custom_path: str | None = None) -> str | None:
     if custom_path:
         p = Path(custom_path).expanduser()
         if p.is_file():
             return str(p.resolve())
+        return None
     for name in names:
         hit = shutil.which(name)
         if hit:
@@ -60,7 +55,9 @@ def _probe_agy_cli_models(agy_bin: str | None) -> tuple[list[str], str]:
             errors="replace",
             capture_output=True,
             shell=False,
-            timeout=10,
+            stdin=subprocess.DEVNULL,
+            cwd=Path.home(),
+            timeout=20,
         )
     except (OSError, subprocess.TimeoutExpired):
         return [], "agy_models_probe_failed"
@@ -72,35 +69,36 @@ def _probe_agy_cli_models(agy_bin: str | None) -> tuple[list[str], str]:
     if not raw:
         return [], "agy_models_empty"
 
-    # Try JSON first if `agy models` emits JSON
+    models = list(agy_model_labels(raw))
+    return models, ("agy_cli_models" if models else "agy_models_unparsed")
+
+
+def agy_model_labels(raw: str) -> dict[str, str]:
+    """Use the actual slug for dispatch. Keep its display name and effort together."""
+    labels = {}
+
+    def add(slug, name=None):
+        if not isinstance(slug, str) or not re.fullmatch(r"[a-zA-Z0-9][\w./:+-]{0,118}", slug):
+            return
+        if slug.lower() in {"id", "models", "model", "slug", "warning", "error"}:
+            return
+        labels[slug] = name.strip()[:120] if isinstance(name, str) and name.strip() else slug
+
     try:
         parsed = json.loads(raw)
-        items = parsed.get("models", parsed) if isinstance(parsed, dict) else parsed
-        if isinstance(items, list):
-            found: list[str] = []
-            for item in items:
-                if isinstance(item, dict):
-                    label = item.get("displayName") or item.get("name") or item.get("slug") or item.get("id")
-                    if label and str(label) not in found:
-                        found.append(str(label))
-                elif isinstance(item, str) and item.strip() and item.strip() not in found:
-                    found.append(item.strip())
-            if found:
-                return found[:30], "agy_cli_models"
     except json.JSONDecodeError:
-        pass
-
-    # Fallback: parse clean text lines from `agy models`
-    found_lines: list[str] = []
-    for line in raw.splitlines():
-        cleaned = line.strip().lstrip("-*•").strip()
-        if not cleaned or cleaned.lower().startswith(("available models", "models:", "id ", "---", "===")):
-            continue
-        # Take the model identifier before tab or multi-space display columns
-        token = re.split(r"\t|\s{2,}", cleaned, maxsplit=1)[0].strip()
-        if token and token not in found_lines:
-            found_lines.append(token)
-    return found_lines[:30], ("agy_cli_models" if found_lines else "agy_models_unparsed")
+        for line in raw.splitlines():
+            columns = re.split(r"\t|\s{2,}", line.strip().lstrip("-*•").strip(), maxsplit=1)
+            add(*columns)
+    else:
+        rows = parsed.get("models", []) if isinstance(parsed, dict) else parsed
+        for row in rows if isinstance(rows, list) else []:
+            if isinstance(row, dict):
+                add(row.get("id") or row.get("slug") or row.get("name"),
+                    row.get("displayName") or row.get("display_name") or row.get("name"))
+            elif isinstance(row, str):
+                add(row.strip())
+    return labels
 
 
 def _discover_codex_models() -> dict[str, Any]:
@@ -109,7 +107,8 @@ def _discover_codex_models() -> dict[str, Any]:
     models: list[str] = []
     default_model: str | None = None
     default_effort: str | None = None
-    effort_levels: list[str] = list(CODEX_EFFORT_LEVELS)
+    effort_levels: list[str] = []
+    by_model: dict[str,list[str]] = {}
     source = "not_found"
     sandbox_restricted = False
 
@@ -118,6 +117,7 @@ def _discover_codex_models() -> dict[str, Any]:
         sandbox_restricted = True
     if cfg_text:
         source = str(codex_dir / "config.toml")
+        cfg_text = re.split(r"(?m)^\s*\[", cfg_text, maxsplit=1)[0]
         m_model = re.search(r'^\s*model\s*=\s*"([^"]+)"', cfg_text, re.MULTILINE)
         m_effort = re.search(r'^\s*model_reasoning_effort\s*=\s*"([^"]+)"', cfg_text, re.MULTILINE)
         if m_model:
@@ -144,6 +144,8 @@ def _discover_codex_models() -> dict[str, Any]:
                         if isinstance(effs, list):
                             for ef in effs:
                                 ef_val = ef.get("effort") if isinstance(ef, dict) else ef
+                                if isinstance(ef_val, str) and slug:
+                                    by_model.setdefault(str(slug), []).append(ef_val)
                                 if isinstance(ef_val, str) and ef_val not in discovered_efforts:
                                     discovered_efforts.append(ef_val)
                     elif isinstance(item, str) and item not in models:
@@ -162,6 +164,7 @@ def _discover_codex_models() -> dict[str, Any]:
         "default_model": default_model,
         "default_effort": default_effort,
         "effort_levels": effort_levels,
+        "efforts_by_model": by_model,
         "source": source,
         "sandbox_restricted": sandbox_restricted,
     }
@@ -169,10 +172,11 @@ def _discover_codex_models() -> dict[str, Any]:
 
 def _discover_claude_models() -> dict[str, Any]:
     claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude")))
-    aliases = ["opus", "sonnet", "haiku"]
+    aliases = []
     configured_model: str | None = None
     default_effort: str | None = None
-    source = "official_cli_aliases"
+    source = "not_found"
+    allowed = None
     settings_text, blocked = _safe_read_text(claude_dir / "settings.json")
     if settings_text:
         try:
@@ -183,6 +187,8 @@ def _discover_claude_models() -> dict[str, Any]:
                     if configured_model not in aliases:
                         aliases.insert(0, configured_model)
                     source = str(claude_dir / "settings.json")
+                if isinstance(data.get("availableModels"), list):
+                    allowed = [m for m in data["availableModels"] if isinstance(m, str)]
                 eff = data.get("effortLevel") or data.get("reasoningEffort")
                 if isinstance(eff, str) and eff.strip():
                     default_effort = eff.strip()
@@ -190,9 +196,10 @@ def _discover_claude_models() -> dict[str, Any]:
             pass
     return {
         "models": aliases,
+        "allowed_models": allowed,
         "default_model": configured_model,
         "default_effort": default_effort,
-        "effort_levels": list(CLAUDE_EFFORT_LEVELS),
+        "effort_levels": [],
         "source": source,
         "sandbox_restricted": blocked,
     }
@@ -227,6 +234,7 @@ def _discover_antigravity_models(agy_bin: str | None) -> dict[str, Any]:
 def discover_environment(
     host: str,
     custom_binaries: dict[str, str] | None = None,
+    roles: list[str] | None = None,
 ) -> dict[str, Any]:
     """Probe real installed engines, models, and effort levels without fabricating capabilities."""
     if host not in SUPPORTED_HOSTS:
@@ -273,6 +281,7 @@ def discover_environment(
     engines: dict[str, Any] = {
         "native": {
             "available": True,
+            "requires_host_confirmation": True,
             "kind": "client",
             "host": host,
             "models": native_models,
@@ -313,6 +322,10 @@ def discover_environment(
         },
     }
 
+    engines["codex-cli"]["efforts_by_model"] = codex_info["efforts_by_model"]
+    for engine, details in engines.items():
+        details["account_access"] = "unverified"
+        details["detection"] = "caller_selected" if engine == "native" else ("installed" if details["available"] else "not_found")
     # Build a clean list containing ONLY detected/usable agents for user-facing display
     available_agents: list[dict[str, Any]] = [
         {
@@ -339,26 +352,22 @@ def discover_environment(
                     "models": eng["models"],
                     "default_model": eng.get("default_model"),
                     "effort_levels": eng.get("effort_levels", []),
+                    "efforts_by_model": eng.get("efforts_by_model", {}),
                     "default_effort": eng.get("default_effort"),
                 }
             )
-    # If Codex Desktop/App is installed (real local models_cache/config found) without CLI in PATH
-    if not engines["codex-cli"]["available"] and host != "codex" and codex_info["models"]:
-        available_agents.append(
-            {
-                "engine": "codex-client",
-                "name": "Codex",
-                "kind": "client_only",
-                "binary": None,
-                "models": codex_info["models"],
-                "default_model": codex_info["default_model"],
-                "effort_levels": codex_info["effort_levels"],
-                "default_effort": codex_info["default_effort"],
-                "note": "检测到 Codex 客户端与真实模型，但未装 CLI，暂不可从当前客户端直接派活（安装 codex CLI 后即可跨软件联动）。",
-            }
-        )
-
-    recommendations = _build_recommendations(host, engines, codex_info, claude_info)
+    for item in available_agents:
+        item["detection"] = engines[item["engine"]]["detection"]
+        item["account_access"] = "unverified"
+    # A local cache is neither evidence of an installed client nor of account entitlements.
+    selected = VALID_ROLES if roles is None else roles
+    if any(role not in VALID_ROLES for role in selected):
+        raise ZeroWorkflowError("Unknown role.")
+    recommendations = {
+        role: {"engine": "native", "model": "inherit", "reasoning_effort": None,
+               "mode": {"brain": "orchestrator", "builder": "workspace-write"}.get(role, "read-only")}
+        for role in selected
+    }
     return {
         "host": host,
         "sandbox_restricted": sandbox_restricted,
@@ -366,75 +375,8 @@ def discover_environment(
         "engines": engines,
         "recommended_matrix": recommendations,
         "collaboration_note": (
-            "当前客户端可直接调动自身内置代理；若要跨软件联动（如让 Antigravity、Claude Code、Codex 互相派活）"
+            "原生代理取决于当前客户端。模型列表来自本地配置、缓存或探测，账号权限尚未确认。若要跨软件协作"
             "或单独指定精确模型与思考程度，需安装对应 CLI（或在 /swarm 中直接分配）。"
         ),
         "note": "Only display detected agents from available_agents to the user. Confirm before running 'bind'.",
     }
-
-
-def _build_recommendations(
-    host: str,
-    engines: dict[str, Any],
-    codex_info: dict[str, Any],
-    claude_info: dict[str, Any],
-) -> dict[str, dict[str, Any]]:
-    """Build concrete 4-role recommendations tailored to actually detected engines."""
-    claude_opus = claude_info["default_model"] if (claude_info["default_model"] and "opus" in claude_info["default_model"].lower()) else "opus"
-    codex_primary = codex_info["default_model"] or (codex_info["models"][0] if codex_info["models"] else None)
-
-    if host == "antigravity":
-        rec: dict[str, dict[str, Any]] = {
-            "brain": {"engine": "native", "model": "inherit", "reasoning_effort": None, "mode": "orchestrator"},
-            "researcher": {"engine": "native", "model": "inherit", "reasoning_effort": None, "mode": "read-only"},
-            "builder": {"engine": "native", "model": "inherit", "reasoning_effort": None, "mode": "workspace-write"},
-            "reviewer": {"engine": "native", "model": "inherit", "reasoning_effort": None, "mode": "read-only"},
-        }
-        if engines["codex-cli"]["available"] and codex_primary:
-            rec["builder"] = {
-                "engine": "codex-cli",
-                "model": codex_primary,
-                "reasoning_effort": codex_info["default_effort"] or "high",
-                "mode": "workspace-write",
-            }
-        if engines["claude-cli"]["available"]:
-            rec["reviewer"] = {
-                "engine": "claude-cli",
-                "model": claude_opus,
-                "reasoning_effort": claude_info["default_effort"] or "high",
-                "mode": "read-only",
-            }
-        return rec
-
-    if host == "claude-code":
-        rec = {
-            "brain": {"engine": "native", "model": claude_opus, "reasoning_effort": "high", "mode": "orchestrator"},
-            "researcher": {"engine": "native", "model": "haiku", "reasoning_effort": "low", "mode": "read-only"},
-            "builder": {"engine": "native", "model": "sonnet", "reasoning_effort": "medium", "mode": "workspace-write"},
-            "reviewer": {"engine": "native", "model": claude_opus, "reasoning_effort": "high", "mode": "read-only"},
-        }
-        if engines["codex-cli"]["available"] and codex_primary:
-            rec["reviewer"] = {
-                "engine": "codex-cli",
-                "model": codex_primary,
-                "reasoning_effort": codex_info["default_effort"] or "high",
-                "mode": "read-only",
-            }
-        return rec
-
-    # codex host
-    primary = codex_primary or "<codex-model>"
-    rec = {
-        "brain": {"engine": "native", "model": primary, "reasoning_effort": "high", "mode": "orchestrator"},
-        "researcher": {"engine": "native", "model": primary, "reasoning_effort": "low", "mode": "read-only"},
-        "builder": {"engine": "native", "model": primary, "reasoning_effort": "medium", "mode": "workspace-write"},
-        "reviewer": {"engine": "native", "model": primary, "reasoning_effort": "high", "mode": "read-only"},
-    }
-    if engines["claude-cli"]["available"]:
-        rec["reviewer"] = {
-            "engine": "claude-cli",
-            "model": claude_opus,
-            "reasoning_effort": "high",
-            "mode": "read-only",
-        }
-    return rec

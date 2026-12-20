@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -13,6 +14,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from zero_workflow.bindings import (
     bind_role,
+    unbind_role,
     list_unbound_required_roles,
     load_bindings,
     project_binding_path,
@@ -41,7 +43,7 @@ class BindingsAndDiscoveryTest(unittest.TestCase):
 
     def test_slots_start_completely_blank(self) -> None:
         b = load_bindings("antigravity", root=self.root)
-        self.assertEqual(set(list_unbound_required_roles(b)), {"brain", "researcher", "builder", "reviewer"})
+        self.assertFalse(list_unbound_required_roles(b))
         for slot in b["slots"].values():
             self.assertIsNone(slot["engine"])
             self.assertIsNone(slot["model"])
@@ -73,10 +75,27 @@ class BindingsAndDiscoveryTest(unittest.TestCase):
         with self.assertRaises(ZeroWorkflowError):
             bind_role("antigravity", "builder", "codex-cli", "model-b", reasoning_effort='high" bad', root=self.root)
 
-    def test_discovery_returns_honest_structure_for_all_hosts(self) -> None:
+    def test_rebind_scope_preservation_and_reset(self):
+        bind_role("codex", "builder", "native", "global", scope="global")
+        bind_role("codex", "builder", "codex-cli", "local", binary_path="my-binary", reasoning_effort="high", root=self.root)
+        bind_role("codex", "reviewer", "native", "inherit", root=self.root, scope="both")
+        self.assertEqual(load_bindings("codex")["slots"]["builder"]["model"], "global")
+        slot = bind_role("codex", "builder", "agy-cli", "new", root=self.root)["slot"]
+        self.assertFalse(slot.get("reasoning_effort"))
+        self.assertFalse(slot.get("binary_path"))
+        unbind_role("codex", "builder", root=self.root)
+        self.assertFalse(load_bindings("codex", self.root)["slots"]["builder"]["model"])
+        with self.assertRaises(ZeroWorkflowError):
+            bind_role("codex", "builder", "native", "inherit", root=self.root.parent)
+
+    @patch("zero_workflow.discovery._safe_read_text", return_value=(None, False))
+    @patch("zero_workflow.discovery._find_binary", return_value=None)
+    def test_discovery_returns_honest_structure_for_all_hosts(self, *_):
         for host in ("antigravity", "claude-code", "codex"):
             report = discover_environment(host)
             self.assertEqual(report["host"], host)
+            self.assertFalse(report["engines"]["native"]["models"])
+            self.assertEqual(report["recommended_matrix"]["builder"]["model"], "inherit")
             self.assertTrue(report["engines"]["native"]["available"])
             for role in ("brain", "researcher", "builder", "reviewer"):
                 self.assertIn(role, report["recommended_matrix"])

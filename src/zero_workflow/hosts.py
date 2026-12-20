@@ -7,11 +7,12 @@ from pathlib import Path
 from typing import Any
 
 from . import SUPPORTED_HOSTS
-from .bindings import list_unbound_required_roles, load_bindings, sync_global_to_project_mirror
+from .bindings import project_binding_path, load_bindings, sync_global_to_project_mirror
 from .errors import ZeroWorkflowError
 from .hygiene import check_hygiene
 from .paths import source_repo_root
-from .state import inspect_capabilities
+from .state import inspect_capabilities, load_config, continuity_issues, module_enabled
+from .paths import rollback_on_error
 
 
 def _load_adapter_module(host: str):
@@ -31,10 +32,20 @@ def _load_adapter_module(host: str):
 def sync_project_hosts(root: Path, hosts: list[str]) -> dict[str, Any]:
     """Install/refresh host-specific directories inside ONE shared target repository."""
     results: dict[str, Any] = {}
-    for host in hosts:
-        mod = _load_adapter_module(host)
-        mirror = sync_global_to_project_mirror(root, host)
-        res = mod.sync_project(root=root, source_root=source_repo_root(), binding_path=mirror)
+    if not hosts:
+        return results
+    cfg = load_config(root)
+    # Each adapter embeds the same bundle. Claude also renders any selected native roles.
+    adapters={host:_load_adapter_module(host) for host in hosts}
+    primary="claude-code" if "claude-code" in hosts else hosts[0]
+    for host in [primary,*[h for h in adapters if h!=primary]]:
+        mod = adapters[host]
+        mirror = (sync_global_to_project_mirror(root, host) if module_enabled(cfg,"collaboration") else project_binding_path(root,host))
+        if host==primary:
+            res=mod.sync_project(root=root,source_root=source_repo_root(),binding_path=mirror)
+        else:
+            res={"host":host,"binding_file":str(mirror),"host_dir":str(mirror.parent),
+                 "skill_dir":results[primary]["skill_dir"],"shared_bundle":primary}
         results[host] = res
     return results
 
@@ -59,23 +70,34 @@ def diagnose_project(root: Path, host: str | None = None) -> dict[str, Any]:
         add("error", "not_initialized", f"Zero Workflow is not initialized in {root}.")
     else:
         add("ok", "initialized", f"Initialized project '{caps.get('project_name')}' (adapter={caps.get('status_adapter')}).")
-        if not caps.get("status_writable"):
-            add("warn", "readonly_status_adapter", f"Status authority '{caps.get('status_adapter')}' is read-only.")
-
-    hygiene = check_hygiene(root)
-    for item in hygiene["issues"]:
-        add(item["level"], f"hygiene:{item['code']}", item["message"])
-
-    hosts_to_check = [host] if host else list(SUPPORTED_HOSTS)
-    for h in hosts_to_check:
-        bpath = root / ".zero-workflow" / "hosts" / h / "bindings.json"
-        if bpath.is_file():
-            bindings = load_bindings(h, root=root)
-            unbound = list_unbound_required_roles(bindings)
-            if unbound:
-                add("warn", f"bindings:{h}:unbound", f"Host '{h}' has unbound required roles: {', '.join(unbound)}")
-            else:
-                add("ok", f"bindings:{h}:ready", f"Host '{h}' required role bindings are complete.")
+        cfg=load_config(root)
+        if cfg.get("schema_version")==2:
+            add("info","legacy","旧版配置，请预览迁移。")
+        if module_enabled(cfg,"continuity"):
+            if not caps["status_writable"]:
+                add("info","readonly_status_adapter",f"已有状态管理 {cfg['status_adapter']}，未接管。")
+            for issue in continuity_issues(root):
+                add("error","continuity",issue)
+        if module_enabled(cfg,"hygiene"):
+            for item in check_hygiene(root)["issues"]:
+                add(item["level"],f"hygiene:{item['code']}",item["message"])
+        if module_enabled(cfg,"goals"):
+            from .goals import inspect_goal_state
+            try:
+                anchor=inspect_goal_state(root)
+                if anchor.get("quarantined"):
+                    add("warn","goals","目标未确认或内容有变化，请复核。")
+            except ZeroWorkflowError as exc:
+                add("error","goals",str(exc))
+        if module_enabled(cfg,"collaboration"):
+            for h in [host] if host else cfg.get("hosts",[]):
+                try:
+                    slots=load_bindings(h,root=root)["slots"]
+                    for role in cfg.get("modules",{}).get("collaboration",{}).get("roles",[]):
+                        engine=slots.get(role,{}).get("engine") or "native"
+                        add("info",f"bindings:{h}:{role}",f"{h} / {role} · {engine}，调用前核实可用性")
+                except ZeroWorkflowError as exc:
+                    add("error",f"bindings:{h}",str(exc))
 
     counts = {
         "error": sum(1 for c in checks if c["level"] == "error"),
@@ -84,3 +106,25 @@ def diagnose_project(root: Path, host: str | None = None) -> dict[str, Any]:
         "info": sum(1 for c in checks if c["level"] == "info"),
     }
     return {"root": str(root.resolve()), "checks": checks, "counts": counts}
+
+def change_binding(root, host, role, *, scope="project", remove=False, **kw):
+    from .bindings import bind_role, unbind_role, global_binding_path
+    import os
+    if os.environ.get("ZERO_WORKFLOW_WORKER")=="1":
+        raise ZeroWorkflowError("子代理不可修改岗位配置。")
+    paths=[]
+    if scope!="global":
+        cfg=load_config(root)
+        if cfg.get("schema_version")!=3 or not module_enabled(cfg,"collaboration"):
+            raise ZeroWorkflowError("智能协作未开启。")
+        if role not in cfg["modules"]["collaboration"]["roles"]:
+            raise ZeroWorkflowError("请先启用对应的协作岗位。主会话无需绑定。")
+        paths.append(project_binding_path(root,host))
+    if scope!="project":
+        paths.append(global_binding_path(host))
+    with rollback_on_error(*paths):
+        fn = unbind_role if remove else bind_role
+        result=fn(host=host,role=role,root=root if scope!="global" else None,scope=scope,**kw)
+        if scope!="global" and host=="claude-code" and host in cfg.get("hosts",[]):
+            sync_project_hosts(root,[host])
+        return result

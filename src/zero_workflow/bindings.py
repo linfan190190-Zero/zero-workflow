@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import copy
+import os
 import re
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,9 @@ from .errors import SecurityBoundaryError, ZeroWorkflowError
 from .paths import (
     atomic_write_json,
     ensure_within,
+    file_lock,
     read_json,
+    rollback_on_error,
     source_repo_root,
     user_global_home,
     utc_now,
@@ -33,7 +36,8 @@ def _blank_template(host: str) -> dict[str, Any]:
 def global_binding_path(host: str) -> Path:
     if host not in SUPPORTED_HOSTS:
         raise ZeroWorkflowError(f"Unsupported host '{host}'.")
-    return user_global_home() / "hosts" / host / "bindings.json"
+    home = user_global_home()
+    return ensure_within(home, home / "hosts" / host / "bindings.json")
 
 
 def project_binding_path(root: Path, host: str) -> Path:
@@ -42,26 +46,21 @@ def project_binding_path(root: Path, host: str) -> Path:
     return ensure_within(root, root / ".zero-workflow" / "hosts" / host / "bindings.json")
 
 
-def _safe_read_json(path: Path) -> dict[str, Any] | None:
-    try:
-        if path.is_file():
-            return read_json(path)
-    except (OSError, ZeroWorkflowError):
-        return None
-    return None
-
-
 def load_bindings(host: str, root: Path | None = None) -> dict[str, Any]:
-    """Load bindings for one host: project-local mirror -> global template -> blank slots."""
-    if host not in SUPPORTED_HOSTS:
-        raise ZeroWorkflowError(f"Unsupported host '{host}'.")
+    """Explicit local snapshots override defaults. Never mask a damaged file by changing engines."""
+    paths = [global_binding_path(host)]
     if root is not None:
-        local = _safe_read_json(project_binding_path(root, host))
-        if isinstance(local, dict) and isinstance(local.get("slots"), dict):
-            return local
-    glob = _safe_read_json(global_binding_path(host))
-    if isinstance(glob, dict) and isinstance(glob.get("slots"), dict):
-        return glob
+        paths.insert(0, project_binding_path(root, host))
+    for path in paths:
+        if path.is_file():
+            data = read_json(path)
+            if not isinstance(data, dict) or not isinstance(data.get("slots"), dict) or data.get("host") not in (None, host):
+                raise ZeroWorkflowError(f"Invalid host binding file: {path}")
+            for role, slot in data["slots"].items():
+                if role not in VALID_ROLES or not isinstance(slot, dict):
+                    raise ZeroWorkflowError(f"Invalid slot: {role}")
+                slot["required"] = False
+            return data
     return _blank_template(host)
 
 
@@ -95,7 +94,7 @@ def bind_role(
     reasoning_effort: str | None = None,
     binary_path: str | None = None,
     root: Path | None = None,
-    scope: str = "both",
+    scope: str = "project",
 ) -> dict[str, Any]:
     """Bind a role slot for one host without affecting any other host's bindings."""
     if host not in SUPPORTED_HOSTS:
@@ -116,37 +115,67 @@ def bind_role(
             raise ZeroWorkflowError(
                 f"Invalid reasoning_effort '{reasoning_effort}'. Use only ASCII letters, digits, '.', '_', or '-'."
             )
-    if scope not in ("both", "project", "global"):
-        raise ZeroWorkflowError("Scope must be 'both', 'project', or 'global'.")
+    model = model.strip()
+    if model.startswith("-") or not model.isprintable() or model == "<codex-model>":
+        raise ZeroWorkflowError("Invalid or placeholder model identifier.")
+    if engine != "native" and model == "inherit":
+        raise ZeroWorkflowError("Specify an actual CLI model.")
+    if (mode == "orchestrator" and role != "brain") or (role == "brain" and mode not in (None, "orchestrator")):
+        raise ZeroWorkflowError("Only the lead session uses orchestrator mode.")
 
-    data = copy.deepcopy(load_bindings(host, root=root))
-    data["host"] = host
-    data["updated_at"] = utc_now()
-    slot = data.setdefault("slots", {}).setdefault(
-        role,
-        {"required": role in REQUIRED_ROLES, "mode": "read-only" if role in ("researcher", "reviewer") else "workspace-write"},
-    )
-    slot["engine"] = engine
-    slot["model"] = model.strip()
-    if mode is not None:
-        slot["mode"] = mode
-    if reasoning_effort is not None:
-        slot["reasoning_effort"] = reasoning_effort.strip() or None
-    if binary_path is not None:
-        slot["binary_path"] = binary_path.strip() or None
+    def update(slot):
+        if engine != slot.get("engine"):
+            slot.pop("binary_path", None)
+            slot["reasoning_effort"] = None
+        elif model != slot.get("model"):
+            slot["reasoning_effort"] = None
+        slot.pop("follow", None)
+        slot.update(required=False, engine=engine, model=model)
+        if mode is not None:
+            slot["mode"] = mode
+        if reasoning_effort is not None:
+            slot["reasoning_effort"] = reasoning_effort.strip() or None
+        if binary_path is not None:
+            slot["binary_path"] = binary_path.strip() or None
+        return slot
 
-    written: list[str] = []
-    if scope in ("both", "project") and root is not None:
-        p = project_binding_path(root, host)
-        atomic_write_json(p, data)
-        written.append(str(p))
-    if scope in ("both", "global"):
-        try:
-            gp = global_binding_path(host)
-            atomic_write_json(gp, data)
-            written.append(str(gp))
-        except OSError:
-            if scope == "global":
-                raise ZeroWorkflowError(f"Unable to write global host bindings at {global_binding_path(host)}")
+    return _edit(host, role, root, scope, update)
 
-    return {"host": host, "role": role, "slot": slot, "written": written, "unbound_required": list_unbound_required_roles(data)}
+
+def unbind_role(host: str, role: str, root: Path | None = None, scope: str = "project") -> dict:
+    return _edit(host, role, root, scope, lambda _: _blank_template(host)["slots"][role])
+
+
+def _edit(host, role, root, scope, update):
+    if os.getenv("ZERO_WORKFLOW_WORKER") == "1":
+        raise SecurityBoundaryError("Leaf workers cannot update bindings.")
+    if scope not in ("both", "project", "global") or role not in VALID_ROLES:
+        raise ZeroWorkflowError("Invalid binding scope or role.")
+    targets = []
+    if scope != "global":
+        if root is None or not (root / ".zero-workflow/config.json").is_file():
+            raise ZeroWorkflowError("Project bindings require an initialized project.")
+        targets.append((root, project_binding_path(root, host)))
+    if scope != "project":
+        targets.append((None, global_binding_path(host)))
+    result = None
+    written = []
+    with ExitStack() as stack:
+        for _, target in targets:
+            stack.enter_context(file_lock(target.with_suffix(".lock")))
+        stack.enter_context(rollback_on_error(*(p for _, p in targets)))
+        for context, target in targets:
+            data = load_bindings(host, root=context)
+            data["host"] = host
+            data["updated_at"] = utc_now()
+            current = data["slots"].get(role) or _blank_template(host)["slots"][role]
+            data["slots"][role] = update(current)
+            atomic_write_json(target, data)
+            written.append(str(target))
+            if result is None:
+                result = data
+    return {"host": host, "role": role, "slot": result["slots"][role],
+            "written": written, "unbound_required": list_unbound_required_roles(result)}
+
+
+ENGINES = ("codex-cli", "claude-cli", "agy-cli")

@@ -32,11 +32,12 @@ IGNORED_TOP_DIRS = {
 
 STRAY_ROOT_PATTERNS = (
     re.compile(r".*\.(tmp|bak|log|orig|swp)$", re.IGNORECASE),
-    re.compile(r"^(tmp|temp|scratch|debug|demo_quick|quick_test).*", re.IGNORECASE),
+    re.compile(r"^(tmp|temp|scratch|debug|demo_quick|quick_test)(?:[_.-].*|$)", re.IGNORECASE),
 )
 
-SHELF_TOKEN_RE = re.compile(r"`([A-Za-z0-9_.-]+)/`")
-SCRATCH_IMPORT_RE = re.compile(r"(^\s*(?:from|import)\s+_scratch\b|require\(['\"][^'\"]*_scratch)", re.MULTILINE)
+SHELF_TOKEN_RE = re.compile(r"`([\w.-]+)/`")
+SCRATCH_IMPORT_RE = re.compile(
+    r"""^\s*(?:(?:from|import)\s+\.*_scratch\b|(?:import|export)\s+[^;\n]*?['"][^'"]*?\b_scratch\b)|\b(?:import|require)\s*\(\s*['"][^'"]*?\b_scratch\b""", re.MULTILINE)
 
 
 def parse_registered_shelves(arch_file: Path) -> set[str]:
@@ -52,9 +53,14 @@ def parse_registered_shelves(arch_file: Path) -> set[str]:
 
 def check_hygiene(root: Path) -> dict[str, Any]:
     """Run repository cleanliness, shelf alignment, gitignore, and _scratch boundary checks."""
+    from .state import config_path,load_config,module_enabled
+    cfg=load_config(root) if config_path(root).is_file() else {}
+    strength=cfg.get("modules",{}).get("hygiene",{}).get("level","strict")
     issues: list[dict[str, str]] = []
 
     def add(level: str, code: str, message: str) -> None:
+        if level=="error" and (strength=="loose" or (strength=="standard" and code=="unregistered_top_dirs")):
+            level="warn"
         issues.append({"level": level, "code": code, "message": message})
 
     arch_file = ensure_within(root, root / "ARCHITECTURE.md")
@@ -93,7 +99,8 @@ def check_hygiene(root: Path) -> dict[str, Any]:
         add("warn", "missing_gitignore", ".gitignore is missing; _scratch/ and .zero-workflow/hosts/ should be ignored.")
     else:
         lines = {line.strip() for line in gitignore.read_text(encoding="utf-8", errors="replace").splitlines()}
-        missing_ignores = [entry for entry in DEFAULT_GITIGNORE_ENTRIES if entry not in lines]
+        missing_ignores = [entry for entry in DEFAULT_GITIGNORE_ENTRIES if entry not in lines
+                           and (not cfg or entry=="_scratch/" or module_enabled(cfg,"collaboration" if "hosts" in entry else "continuity"))]
         if missing_ignores:
             add("warn", "incomplete_gitignore", f".gitignore is missing entries: {', '.join(missing_ignores)}")
 
@@ -111,11 +118,13 @@ def check_hygiene(root: Path) -> dict[str, Any]:
         add("info", "readonly_foreign_owner", f"Coexisting with read-only foreign owner: {foreign['owner']}.")
 
     # 5. Ensure formal code does not import from _scratch/
-    formal_code_roots = [root / d for d in ("src", "modules", "adapters", "lib", "app") if (root / d).is_dir()]
+    formal_code_roots = [root / d for d in ("src", "modules", "adapters", "lib", "app", "scripts", "cli") if (root / d).is_dir()]
     scratch_leaks: list[str] = []
     for base in formal_code_roots:
         for path in base.rglob("*"):
-            if path.is_file() and path.suffix.lower() in (".py", ".js", ".ts", ".mjs", ".cjs"):
+            if not path.is_symlink() and path.is_file() and path.suffix.lower() in (".py", ".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx", ".mts"):
+                if not path.resolve().is_relative_to(root.resolve()) or any(p in IGNORED_TOP_DIRS for p in path.relative_to(root).parts):
+                    continue
                 text = path.read_text(encoding="utf-8", errors="replace")
                 if SCRATCH_IMPORT_RE.search(text):
                     scratch_leaks.append(path.relative_to(root).as_posix())

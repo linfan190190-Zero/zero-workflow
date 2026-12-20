@@ -2,7 +2,7 @@
 role: reviewer
 display_name: 独立审查员 / Independent Reviewer (Read-Only)
 mode: read-only
-required: true
+required: false
 description: >-
   Strictly read-only goal-aligned independent reviewer (独立审查员) for Zero Workflow. Audits
   deliverables against Final Goal, Stage Goal, correctness, Anti-Demo red lines, and repository

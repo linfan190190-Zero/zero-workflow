@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -57,7 +58,6 @@ def discover_project_root(explicit_root: str | None = None) -> Path:
     for candidate in (cwd, *cwd.parents):
         if (candidate / ".zero-workflow" / "config.json").is_file():
             return candidate
-    for candidate in (cwd, *cwd.parents):
         if (candidate / ".git").exists():
             return candidate
     return cwd
@@ -81,7 +81,7 @@ def relative_posix(path: Path, root: Path) -> str:
 
 
 def safe_id(raw: str) -> str:
-    cleaned = re.sub(r"[^a-z0-9_-]+", "-", raw.strip().lower()).strip("-_")
+    cleaned = raw.strip().lower()
     if not cleaned or not ID_PATTERN.match(cleaned):
         raise ZeroWorkflowError(
             f"Invalid identifier '{raw}'. Use lowercase letters, digits, hyphens, or underscores."
@@ -90,13 +90,16 @@ def safe_id(raw: str) -> str:
 
 
 def atomic_write_text(path: Path, content: str) -> None:
+    atomic_write_bytes(path, content.replace("\r\n", "\n").encode("utf-8"))
+
+
+def atomic_write_bytes(path: Path, content: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    normalized = content.replace("\r\n", "\n")
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(normalized)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
         os.replace(tmp_path, path)
     except Exception:
         with contextlib.suppress(OSError):
@@ -118,7 +121,71 @@ def read_json(path: Path) -> Any:
 
 
 @contextlib.contextmanager
+def rollback_on_error(*paths: Path) -> Iterator[None]:
+    """Restore exact preimages after a failed locked multi-file update."""
+    originals = {p: p.read_bytes() if p.exists() else None for p in paths}
+    try:
+        yield
+    except BaseException as exc:
+        failed = []
+        for path, data in reversed(list(originals.items())):
+            try:
+                if data is None:
+                    path.unlink(missing_ok=True)
+                elif not path.exists() or path.read_bytes() != data:
+                    atomic_write_bytes(path, data)
+            except OSError:
+                failed.append(str(path))
+        if failed:
+            raise ZeroWorkflowError(f"Partial update. Inspect these files before retrying: {failed}") from exc
+        raise
+
+
+def _lock_owner_gone(path: Path) -> bool:
+    try:
+        pid = int(read_json(path)["pid"])
+        if pid <= 0:
+            return False
+        if os.name == "nt":
+            # os.kill(pid, 0) on Windows would terminate the process.
+            import ctypes
+            kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel.OpenProcess.restype = ctypes.c_void_p
+            handle = kernel.OpenProcess(0x100000, False, pid)
+            if not handle:
+                return ctypes.get_last_error() == 87
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+        else:
+            os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except (ZeroWorkflowError, TypeError, ValueError, KeyError, OverflowError, OSError):
+        return False
+    return False
+
+
+_held = threading.local()
+
+
+@contextlib.contextmanager
 def file_lock(lock_path: Path, timeout: float = 15.0, stale_after: float = 1800.0) -> Iterator[None]:
+    """Allow the state helpers to join the same thread's configuration transaction."""
+    key = (os.getpid(), lock_path.resolve())
+    owned = getattr(_held, "state", None)
+    if owned == key and lock_path.name == ".state.lock":
+        yield
+        return
+    with _exclusive_lock(lock_path, timeout, stale_after):
+        if lock_path.name == ".state.lock":
+            _held.state = key
+        try:
+            yield
+        finally:
+            _held.state = owned
+
+
+@contextlib.contextmanager
+def _exclusive_lock(lock_path: Path, timeout: float = 15.0, stale_after: float = 1800.0) -> Iterator[None]:
     """Cross-platform exclusive lockfile with stale lock cleanup."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + timeout
@@ -131,7 +198,7 @@ def file_lock(lock_path: Path, timeout: float = 15.0, stale_after: float = 1800.
         except FileExistsError:
             try:
                 age = time.time() - lock_path.stat().st_mtime
-                if age > stale_after:
+                if age > stale_after and _lock_owner_gone(lock_path):
                     lock_path.unlink(missing_ok=True)
                     continue
             except OSError:
@@ -171,14 +238,16 @@ def upsert_managed_block(path: Path, start_marker: str, end_marker: str, body: s
     if not path.exists():
         atomic_write_text(path, block + "\n")
         return
-    original = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+    original = path.read_bytes().decode("utf-8")
+    if original.count(start_marker) > 1 or original.count(end_marker) > 1:
+        raise ZeroWorkflowError(f"Duplicate managed markers in {path}; refusing to overwrite.")
     start_idx = original.find(start_marker)
     end_idx = original.find(end_marker)
     if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
         updated = original[:start_idx] + block + original[end_idx + len(end_marker) :]
-        atomic_write_text(path, updated)
+        atomic_write_bytes(path, updated.encode("utf-8"))
         return
     if start_idx != -1 or end_idx != -1:
         raise ZeroWorkflowError(f"Malformed managed markers in {path}; refusing to overwrite.")
     suffix = "\n\n" if original and not original.endswith("\n\n") else ("\n" if original and not original.endswith("\n") else "")
-    atomic_write_text(path, original + suffix + block + "\n")
+    atomic_write_bytes(path, (original + suffix + block + "\n").encode("utf-8"))

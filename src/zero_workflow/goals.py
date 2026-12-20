@@ -16,9 +16,15 @@ from .paths import (
     read_json,
     source_repo_root,
     utc_now,
+    relative_posix,
+    safe_id,
+    rollback_on_error,
 )
 from .state import (
     config_path,
+    module_enabled,
+    require_writer,
+    continuity_issues,
     load_config,
     load_index,
     render_status_markdown,
@@ -46,8 +52,15 @@ def _normalize_project_mode(raw_lines: list[str]) -> str:
     return "finite"
 
 
-def goal_state_path(root: Path) -> Path:
-    return ensure_within(root, state_dir(root) / "goal-state.json")
+def goal_dir(root: Path, workstream_id: str | None = None) -> Path:
+    if workstream_id is None:
+        return root.resolve()
+    return ensure_within(root, state_dir(root) / "goals" / safe_id(workstream_id))
+
+
+def goal_state_path(root: Path, workstream_id: str | None = None) -> Path:
+    base = state_dir(root) if workstream_id is None else goal_dir(root, workstream_id)
+    return ensure_within(root, base / "goal-state.json")
 
 
 def _template_text(name: str) -> str:
@@ -61,7 +74,7 @@ def _extract_sections(markdown_text: str) -> dict[str, list[str]]:
     for raw in markdown_text.replace("\r\n", "\n").splitlines():
         if raw.startswith("## "):
             current = raw[3:].strip().lower()
-            sections[current] = []
+            sections.setdefault(current, [])
         else:
             sections[current].append(raw.strip())
     return {k: [line for line in v if line] for k, v in sections.items()}
@@ -71,8 +84,9 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def compute_goal_fingerprints(root: Path) -> dict[str, Any]:
+def compute_goal_fingerprints(root: Path, workstream_id: str | None = None) -> dict[str, Any]:
     """Hash canonical goal definitions while allowing checkbox progress updates."""
+    root = goal_dir(root, workstream_id)
     mission_file = ensure_within(root, root / "MISSION.md")
     plan_file = ensure_within(root, root / "PLAN.md")
     acceptance_file = ensure_within(root, root / "ACCEPTANCE.md")
@@ -114,14 +128,47 @@ def compute_goal_fingerprints(root: Path) -> dict[str, Any]:
     mode_lines = m_sec.get("project mode", ["finite"])
     mode = _normalize_project_mode(mode_lines)
 
+    problems = []
+
+    def ids(lines: list[str], prefix: str) -> list[str]:
+        result = []
+        for line in lines:
+            if line.startswith("<!--"):
+                continue
+            match = re.fullmatch(r"(?:[-*]\s+)?\[(" + prefix + r"\d+)\]\s+(.+)", line)
+            if not match or match[1] in result:
+                problems.append(f"Missing or duplicate [{prefix}#] ID or description in {line!r}.")
+            else:
+                result.append(match[1])
+        if not result:
+            problems.append(f"Define at least one [{prefix}#] item.")
+        return result
+
+    if not any(not line.startswith("<!--") for line in m_sec.get("core goal", [])):
+        problems.append("MISSION.md requires a core goal.")
+    if re.search(r"\b(?:TODO|TBD)\b(?=\s*:|\s*$)", "\n".join((mission_locked, plan_locked, acceptance_locked)), re.I | re.M):
+        problems.append("Replace TODO/TBD placeholders before confirming goals.")
+    deliverable_ids = ids(m_sec.get("final deliverables", []), "D")
+    phase_ids = ids(p_sec.get("phases", []), "P")
+    acceptance_ids = ids(criteria_wording, "A")
+    current_phase = (p_sec.get("current phase") or [""])[0].strip("[]")
+    if current_phase not in phase_ids:
+        problems.append("Current phase must reference an existing [P#].")
+    if any(not CHECKBOX_RE.match(line) and not line.startswith("<!--")
+           for line in a_sec.get("final acceptance criteria", [])):
+        problems.append("Each final acceptance criterion needs a checkbox.")
     return {
         "mode": mode,
+        "problems": problems,
+        "deliverable_ids": deliverable_ids,
+        "phase_ids": phase_ids,
+        "acceptance_ids": acceptance_ids,
         "hashes": {
             "mission": _sha256_text(mission_locked),
             "plan": _sha256_text(plan_locked),
             "acceptance": _sha256_text(acceptance_locked),
         },
-        "current_phase": (p_sec.get("current phase") or ["P1"])[0],
+        "current_phase": current_phase,
         "priority_next": (p_sec.get("highest-priority next step") or [""])[0],
         "criteria": {
             "total": total_criteria,
@@ -131,74 +178,72 @@ def compute_goal_fingerprints(root: Path) -> dict[str, Any]:
     }
 
 
-def init_goals(root: Path) -> dict[str, Any]:
+def init_goals(root: Path, workstream_id: str | None = None) -> dict[str, Any]:
     with file_lock(state_lock_path(root)):
         cfg = load_config(root)
-        created: list[str] = []
-        for filename, tpl in (
-            ("MISSION.md", "MISSION.template.md"),
-            ("PLAN.md", "PLAN.template.md"),
-            ("ACCEPTANCE.md", "ACCEPTANCE.template.md"),
-        ):
-            target = ensure_within(root, root / filename)
-            if not target.exists():
-                atomic_write_text(target, _template_text(tpl))
-                created.append(filename)
-
-        cfg["goals_enabled"] = True
-        cfg["updated_at"] = utc_now()
-        atomic_write_json(config_path(root), cfg)
-
-        gpath = goal_state_path(root)
-        if not gpath.is_file():
-            atomic_write_json(
-                gpath,
-                {
-                    "schema_version": 2,
-                    "status": "unconfirmed",
-                    "confirmed_at": None,
-                    "confirmed_hashes": None,
-                    "audits": [],
-                },
-            )
-        render_status_markdown(root, cfg, load_index(root))
-    return {"created": created, "goals_enabled": True}
+        if cfg["schema_version"] == 2:
+            cfg["goals_enabled"] = True
+        require_writer(cfg, "goals")
+        directory = goal_dir(root, workstream_id)
+        files = [ensure_within(directory, directory / (name + ".md"))
+                 for name in ("MISSION", "PLAN", "ACCEPTANCE")]
+        gpath = goal_state_path(root, workstream_id)
+        created = []
+        with rollback_on_error(*files, gpath, config_path(root)):
+            for target in files:
+                if not target.exists():
+                    atomic_write_text(target, _template_text(target.stem + ".template.md"))
+                    created.append(relative_posix(target, root))
+            if not gpath.exists():
+                atomic_write_json(gpath, {"schema_version": 2, "status": "unconfirmed",
+                                          "confirmed_at": None, "confirmed_hashes": None, "audits": []})
+            if cfg["schema_version"] == 2 or not cfg.get("goals_enabled"):
+                cfg.update(goals_enabled=True, updated_at=utc_now())
+                atomic_write_json(config_path(root), cfg)
+                if module_enabled(cfg, "continuity") and cfg.get("status_writable"):
+                    render_status_markdown(root, cfg, load_index(root))
+    return {"created": created, "goals_enabled": True, "workstream_id": workstream_id}
 
 
-def confirm_goals(root: Path) -> dict[str, Any]:
+def confirm_goals(root: Path, workstream_id: str | None = None) -> dict[str, Any]:
     with file_lock(state_lock_path(root)):
         cfg = load_config(root)
-        if not cfg.get("goals_enabled"):
-            raise ZeroWorkflowError("Goal Anchor is disabled. Run 'init-goals' first.")
-        fp = compute_goal_fingerprints(root)
-        gpath = goal_state_path(root)
+        require_writer(cfg, "goals")
+        fp = compute_goal_fingerprints(root, workstream_id)
+        gpath = goal_state_path(root, workstream_id)
+        if fp["problems"]:
+            raise ZeroWorkflowError(" ".join(fp["problems"]))
         existing = read_json(gpath) if gpath.is_file() else {"audits": []}
+        if existing.get("confirmed_hashes") == fp["hashes"] and existing.get("status") == "confirmed":
+            return existing
         state = {
             "schema_version": 2,
             "status": "confirmed",
             "mode": fp["mode"],
             "confirmed_at": utc_now(),
             "confirmed_hashes": fp["hashes"],
-            "audits": existing.get("audits", []),
+            "audits": [],
+            "previous_audits": (existing.get("previous_audits", []) + existing.get("audits", []))[-20:],
         }
         atomic_write_json(gpath, state)
     return state
 
 
-def inspect_goal_state(root: Path) -> dict[str, Any]:
+def inspect_goal_state(root: Path, workstream_id: str | None = None) -> dict[str, Any]:
     cfg = load_config(root)
-    if not cfg.get("goals_enabled"):
+    if not module_enabled(cfg, "goals"):
         return {"enabled": False, "status": "disabled"}
 
-    fp = compute_goal_fingerprints(root)
-    gpath = goal_state_path(root)
+    fp = compute_goal_fingerprints(root, workstream_id)
+    gpath = goal_state_path(root, workstream_id)
     stored = read_json(gpath) if gpath.is_file() else {"status": "unconfirmed", "confirmed_hashes": None, "audits": []}
 
-    if stored.get("status") != "confirmed" or stored.get("confirmed_hashes") != fp["hashes"]:
+    if fp["problems"] or stored.get("status") != "confirmed" or stored.get("confirmed_hashes") != fp["hashes"]:
         return {
             "enabled": True,
             "status": "unconfirmed_or_changed",
             "quarantined": True,
+            "problems": fp["problems"],
             "message": "Goal definitions are unconfirmed or changed since confirmation. Quarantine goal text until user re-confirms.",
             "criteria": fp["criteria"],
         }
@@ -209,11 +254,32 @@ def inspect_goal_state(root: Path) -> dict[str, Any]:
         "status": "confirmed",
         "quarantined": False,
         "mode": fp["mode"],
+        "workstream_id": workstream_id,
+        "confirmed_hashes": fp["hashes"],
+        "phase_ids": fp["phase_ids"],
+        "deliverable_ids": fp["deliverable_ids"],
+        "acceptance_ids": fp["acceptance_ids"],
         "current_phase": fp["current_phase"],
         "priority_next": fp["priority_next"],
         "criteria": fp["criteria"],
         "latest_audit": audits[-1] if audits else None,
     }
+
+
+def _evidence_hashes(root: Path, evidence: list[str]) -> dict[str, str]:
+    result = {}
+    for value in evidence:
+        if Path(value).is_absolute():
+            raise ZeroWorkflowError("Evidence must use a project-relative path.")
+        path = ensure_within(root, root / value)
+        if not path.is_file() or not path.stat().st_size:
+            raise ZeroWorkflowError(f"Missing or empty evidence file: {value}")
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        result[relative_posix(path, root)] = digest.hexdigest()
+    return result
 
 
 def record_drift_check(
@@ -224,18 +290,29 @@ def record_drift_check(
     priority_next: str,
     verdict: str,
     risks: list[str] | None = None,
+    evidence: list[str] | None = None,
+    workstream_id: str | None = None,
 ) -> dict[str, Any]:
     if verdict not in ("aligned", "warning", "drifted"):
         raise ZeroWorkflowError(f"Invalid drift verdict '{verdict}'.")
     with file_lock(state_lock_path(root)):
-        anchor = inspect_goal_state(root)
+        require_writer(load_config(root), "goals")
+        anchor = inspect_goal_state(root, workstream_id)
         if not anchor.get("enabled") or anchor.get("quarantined"):
             raise ZeroWorkflowError(
                 "Goal Anchor must be enabled and confirmed before recording a drift check."
             )
-        gpath = goal_state_path(root)
+        gpath = goal_state_path(root, workstream_id)
         stored = read_json(gpath)
+        if phase.strip() != anchor["current_phase"]:
+            raise ZeroWorkflowError("Phase must match the current plan.")
+        if set(deliverables) - set(anchor["deliverable_ids"]) or set(acceptance) - set(anchor["acceptance_ids"]):
+            raise ZeroWorkflowError("Unknown deliverable or acceptance ID.")
+        if verdict == "aligned" and not (deliverables and acceptance and evidence):
+            raise ZeroWorkflowError("An aligned check needs D#, A# and evidence file(s).")
         audit = {
+            "evidence": _evidence_hashes(root, evidence or []),
+            "goal_hashes": stored["confirmed_hashes"],
             "checked_at": utc_now(),
             "deliverables": list(deliverables),
             "phase": phase.strip(),
@@ -251,8 +328,8 @@ def record_drift_check(
     return audit
 
 
-def finalize_check(root: Path) -> dict[str, Any]:
-    anchor = inspect_goal_state(root)
+def finalize_check(root: Path, workstream_id: str | None = None) -> dict[str, Any]:
+    anchor = inspect_goal_state(root, workstream_id)
     blockers: list[str] = []
     if not anchor.get("enabled"):
         blockers.append("Goal Anchor is not enabled.")
@@ -267,14 +344,35 @@ def finalize_check(root: Path) -> dict[str, Any]:
     if criteria["unchecked"]:
         blockers.append(f"Unchecked acceptance criteria remain ({len(criteria['unchecked'])}).")
 
-    idx = load_index(root)
-    if idx.get("active"):
-        blockers.append(f"Active or blocked workstreams remain ({len(idx['active'])}).")
+    cfg = load_config(root)
+    if module_enabled(cfg, "continuity") and cfg.get("status_writable"):
+        issues = continuity_issues(root)
+        blockers.extend(issues)
+        if not issues:
+            active = load_index(root)["active"]
+            if workstream_id is not None:
+                active = [row for row in active if row["id"] == safe_id(workstream_id)]
+            if active:
+                blockers.append(f"Active or blocked workstreams remain ({len(active)}).")
 
     latest = anchor.get("latest_audit")
     if not latest:
         blockers.append("No drift-check audit has been recorded.")
     elif latest.get("verdict") != "aligned":
         blockers.append(f"Latest drift-check verdict is '{latest.get('verdict')}', expected 'aligned'.")
-
+    else:
+        if latest.get("phase") != anchor["current_phase"]:
+            blockers.append("Phase changed after the last audit.")
+        if (set(latest.get("deliverables", [])) != set(anchor["deliverable_ids"])
+                or set(latest.get("acceptance", [])) != set(anchor["acceptance_ids"])):
+            blockers.append("The final audit must cover every deliverable and acceptance criterion.")
+        hashes = latest.get("evidence")
+        if not hashes or not isinstance(hashes, dict) or latest.get("goal_hashes") != anchor["confirmed_hashes"]:
+            blockers.append("Repeat the audit with evidence files.")
+        else:
+            try:
+                if hashes != _evidence_hashes(root, list(hashes)):
+                    blockers.append("Evidence has changed since the audit.")
+            except (OSError, ZeroWorkflowError) as exc:
+                blockers.append(str(exc))
     return {"ready": len(blockers) == 0, "mode": anchor.get("mode", "finite"), "blockers": blockers}

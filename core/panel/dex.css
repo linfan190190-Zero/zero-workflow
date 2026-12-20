@@ -1,0 +1,95 @@
+/* Shared desktop controls. Keep the original shell's layout and theme tokens. */
+.brandmark{background:#fff;color:#171a20}
+.brandmark img{display:block;width:84%;height:84%;object-fit:contain}
+.launcher .brandmark img{width:74%;height:74%}
+.brandmark:has(img[src$="claude-color.svg"]){background:#fff9f5}
+dialog.drawer{margin:0 0 0 auto;min-height:100dvh;max-height:100dvh;max-width:100vw;width:min(412px,100vw);border-radius:20px 0 0 20px;padding:30px}
+dialog.modal-wide{width:min(520px,92vw);max-height:86dvh;overflow-y:auto}
+dialog .account-actions{flex-wrap:wrap}
+dialog [hidden]{display:none!important}
+dialog .inline-check{display:flex;align-items:center;gap:9px}
+.inline-check input{width:16px;min-height:16px;accent-color:var(--blue)}
+.model-select{width:100%;color:var(--ink)}
+dialog summary{font-size:13px;cursor:pointer;color:var(--dim);margin-top:17px}
+dialog details{margin-bottom:8px}
+.run-answer{white-space:pre-wrap;color:var(--dim);line-height:1.75}
+dialog .brandmark{border:1px solid var(--stroke)}
+#check-result:not(:empty){padding:12px;background:var(--side);border-radius:10px;margin-top:14px}
+[data-a^="team-result"] .pill{flex:none}
+@media(max-width:560px){dialog.drawer{border-radius:0;padding:18px}.network .node{min-width:0}}
+/* Local profiles and network checks use the existing shell tokens. */
+.field .flex{min-width:0;gap:6px}
+.field>span:first-child{flex:none}
+.btn.secondary{background:var(--side)}
+.btn.soft,.btn.soft:hover{background:var(--active);color:var(--blue);border-color:transparent}
+.btn.danger,.btn.danger:hover{background:#e94b4b12;color:#c53c40;border-color:#d6404026}
+[data-dark] .btn.danger{color:#ff9999}
+.btn:is(.secondary,.soft,.danger):hover{border-color:currentColor}
+.btn:active{transform:translateY(1px)}
+button:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.accounts{overflow-wrap:anywhere}
+.account-tabs{display:flex;gap:26px;border-bottom:1px solid var(--stroke);margin:16px 0 0}
+.account-tabs button{padding:12px 2px;border-bottom:2px solid transparent;color:var(--dim)}
+.account-tabs .selected{border-color:var(--blue);color:var(--blue);font-weight:600}
+.accounts .sub{margin:22px 0 12px}
+.account-hint{margin-top:14px}
+.account-actions{gap:8px;flex-shrink:0}
+.routes .account-actions{justify-content:flex-end}
+.route-scroll{overflow-x:auto}
+.routes{width:100%;border-collapse:collapse;text-align:left;min-width:570px}
+.routes th,.routes td{border-bottom:1px solid var(--stroke);padding:14px 20px}
+.routes th{color:var(--dim);font-weight:500;background:var(--side)}
+.routes td:first-child{max-width:240px}
+.routes th:last-child{text-align:right}
+.routes.log-table th:last-child,.routes.log-table td:last-child{text-align:right;white-space:nowrap}
+.routes tr:last-child td{border:0}
+#net-result{color:var(--dim);margin-top:12px;overflow-wrap:anywhere}
+#handoff-text{width:100%;margin-top:15px;line-height:1.7;resize:vertical}
+@media(max-width:760px){
+ .launcher .appmark{grid-row:auto}
+ .accounts .line{flex-wrap:wrap}
+ .account-actions{gap:6px}
+ .account-actions .btn{padding:0 10px}
+ .account-actions{justify-content:start}
+ .accounts .line .account-actions{width:100%}
+ .accounts .segment button{padding:6px 9px}
+ .pagehead>.flex{flex-wrap:wrap}
+}
+@media(prefers-reduced-motion:reduce){.btn:active{transform:none}}
+
+header .language{height:33px;font-size:13px;border-radius:8px;white-space:nowrap}
+.manage-group{margin-top:22px;padding-top:18px;border-top:1px solid var(--stroke)}
+.manage-group .txt{margin:6px 0 12px;overflow-wrap:anywhere}
+.manage-group .account-actions{justify-content:flex-start}
+.accounts>.panel{margin-top:20px}
+.accounts summary{cursor:pointer;font-weight:600;margin-bottom:14px;color:var(--dim)}
+.accounts .grow{overflow-wrap:anywhere}
+html[lang=en-US] .account-tabs{gap:18px}
+html[lang=en-US] .pagehead>.flex{flex-wrap:wrap}
+
+/* Real-time quota bars & switch handoff cards following global shell tokens */
+.dot.warn{background:#d9822b}.dot.danger{background:#d64545}
+.pill.plan{background:var(--side);color:var(--dim);border:1px solid var(--stroke)}
+.pill.warn{background:#f59e0b1a;color:#b86b11}.pill.danger{background:#e94b4b16;color:#c53c40}
+[data-dark] .pill.warn{color:#f3b55a}[data-dark] .pill.danger{color:#ff9494}
+.quota-strip{display:flex;flex-wrap:wrap;gap:10px 18px;margin-top:9px}
+.quota-item{min-width:138px;max-width:210px;flex:0 1 auto}
+.quota-meta{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:12px;color:var(--dim);margin-bottom:4px}
+.quota-meta b{font-weight:600;color:var(--ink)}
+.quota-item.warn .quota-meta b{color:#b86b11}.quota-item.danger .quota-meta b{color:#c53c40}
+[data-dark] .quota-item.warn .quota-meta b{color:#f3b55a}[data-dark] .quota-item.danger .quota-meta b{color:#ff9494}
+.quota-bar{height:5px;border-radius:99px;background:var(--stroke);overflow:hidden}
+.quota-bar i{display:block;height:100%;border-radius:99px;background:var(--blue);transition:width .25s ease}
+.quota-item.warn .quota-bar i{background:#d9822b}.quota-item.danger .quota-bar i{background:#d64545}
+.quota-reset{font-size:11.5px;color:var(--muted);margin-top:3px}
+.quota-cache-note{font-size:11.5px;color:var(--muted);margin-top:5px}
+.switch-handoff{margin-top:16px;padding:14px 16px;border-radius:12px;background:var(--side);border:1px solid var(--stroke)}
+.switch-handoff h3{font-size:13.5px;margin-bottom:4px}
+.switch-handoff .txt{margin-top:2px}
+.switch-task-pick{display:block;margin-top:8px;font-size:12.5px;color:var(--dim)}
+.switch-task-pick select{width:100%;margin-top:6px}
+.switch-handoff .account-actions{margin-top:12px}
+.proc-list{margin:10px 0 0;padding-left:18px;color:var(--dim);font-size:13px}
+.proc-list li{margin:4px 0}
+.accounts details.archived-fold{margin-top:20px}
+.accounts details.archived-fold summary{cursor:pointer;font-size:13px;font-weight:500;color:var(--muted);margin-bottom:10px}

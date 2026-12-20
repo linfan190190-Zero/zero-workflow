@@ -40,6 +40,20 @@ class DispatchSafetyTest(unittest.TestCase):
             os.environ["ZERO_WORKFLOW_HOME"] = self.prev_home
         self.tmp.cleanup()
 
+    def test_empty_results_and_native_requests_do_not_claim_delivery(self):
+        native = dispatch_worker(self.repo, "codex", "reviewer", "audit")
+        self.assertFalse(native["ok"])
+        self.assertFalse(native["dispatched"])
+        bind_role("codex", "builder", "codex-cli", "model", root=self.repo, binary_path=str(self.fake_bin))
+        for output in ("", '{"type":"turn.completed"}', '{"type":"error"}'):
+            result = dispatch_worker(self.repo, "codex", "builder", "run", runner=lambda *a, **kw:
+                                     subprocess.CompletedProcess([], 0, output))
+            self.assertFalse(result["ok"])
+        with self.assertRaises(SecurityBoundaryError):
+            dispatch_worker(self.repo, "codex", "builder", "run", worktree_path=self.repo, dry_run=True)
+        with self.assertRaises(ZeroWorkflowError):
+            dispatch_worker(self.repo, "codex", "builder", "test", engine_override="agy-cli", dry_run=True)
+
     def test_lock1_anti_recursion_blocks_nested_dispatch(self) -> None:
         bind_role("antigravity", "reviewer", "claude-cli", "opus", binary_path=str(self.fake_bin), root=self.repo)
         os.environ[WORKER_ENV_FLAG] = "1"
