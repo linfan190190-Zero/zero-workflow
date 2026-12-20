@@ -116,7 +116,7 @@ def change_binding(root, host, role, *, scope="project", remove=False, **kw):
     if scope!="global":
         cfg=load_config(root)
         if cfg.get("schema_version")!=3 or not module_enabled(cfg,"collaboration"):
-            raise ZeroWorkflowError("智能协作未开启。")
+            raise ZeroWorkflowError("多 Agent 协作未开启。")
         if role not in cfg["modules"]["collaboration"]["roles"]:
             raise ZeroWorkflowError("请先启用对应的协作岗位。主会话无需绑定。")
         paths.append(project_binding_path(root,host))

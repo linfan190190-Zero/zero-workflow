@@ -108,6 +108,11 @@ class ZeroDex230Test(unittest.TestCase):
     def test_version_and_package_allowlist(self):
         plugin = json.loads((ROOT / "adapters/antigravity/plugin.template.json").read_text(encoding="utf-8"))
         self.assertEqual(plugin["version"], __version__)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"# Zero Dex {__version__}", readme)
+        start_cmd = (ROOT / "start-panel.cmd").read_text(encoding="utf-8")
+        self.assertIn("Zero Dex", start_cmd)
+        self.assertNotIn("Zero Workflow 压缩包", start_cmd)
 
         import package_dex
         with tempfile.TemporaryDirectory() as tmp:
@@ -115,6 +120,10 @@ class ZeroDex230Test(unittest.TestCase):
             package_dex.build(dest)
             with ZipFile(dest) as zf:
                 names = set(zf.namelist())
+            self.assertIn("Zero Dex/src/zero_workflow/panel_check.py", names)
+            self.assertIn("Zero Dex/src/zero_workflow/distribution.py", names)
+            self.assertIn("Zero Dex/core/skills/zero-workflow/references/desktop-panel.md", names)
+            self.assertIn("Zero Dex/core/skills/zero-workflow/references/onboarding.md", names)
             self.assertIn("Zero Dex/src/zero_workflow/accounts/archives.py", names)
             self.assertIn("Zero Dex/src/zero_workflow/accounts/profiles.py", names)
             self.assertIn("Zero Dex/src/zero_workflow/accounts/cleanup.py", names)
@@ -122,6 +131,7 @@ class ZeroDex230Test(unittest.TestCase):
             self.assertIn("Zero Dex/src/zero_workflow/accounts/env_switch.py", names)
             self.assertIn("Zero Dex/core/panel/language.js", names)
             for excluded in (
+                "Zero Dex/src/zero_workflow/shortcuts.py",
                 "Zero Dex/src/zero_workflow/accounts/controller.py",
                 "Zero Dex/src/zero_workflow/accounts/core/switcher.py",
                 "Zero Dex/src/zero_workflow/accounts/core/archive.py",

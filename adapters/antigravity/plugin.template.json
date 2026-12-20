@@ -1,11 +1,11 @@
 {
   "name": "zero-workflow",
-  "displayName": "Zero Workflow",
-  "version": "2.6.2",
-  "description": "七项工作流能力，由用户自主选择。普通聊天保持静默。",
+  "displayName": "Zero Dex / Zero Workflow",
+  "version": "2.6.3",
+  "description": "Zero Dex / Zero Workflow 七项可选工作流能力与本机面板引导。普通聊天保持静默。",
   "suggestedPrompts": [
-    "看看 Zero Workflow 有哪些能力",
+    "看看 Zero Dex / Zero Workflow 有哪些能力",
     "只启用项目记忆",
-    "展示当前项目的能力面板"
+    "打开或修复 Zero Dex 面板"
   ]
 }

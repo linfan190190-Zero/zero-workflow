@@ -2,38 +2,17 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 SOURCE = Path(__file__).resolve().parents[1]
-INCLUDE = (
-    "README.md", "ARCHITECTURE.md", "LICENSE", "start-panel.cmd", "start-panel.sh",
-    "cli/open_panel.py", "cli/zero_workflow.py", "src/zero_workflow/*.py",
-    "src/zero_workflow/accounts/LICENSE.md",
-    *("src/zero_workflow/accounts/"+name+".py" for name in
-      ("__init__", "profiles", "cleanup", "archives", "inventory", "locking", "endpoints",
-       "quota", "env_switch",
-       "core/__init__", "core/audit", "core/fs_ops", "core/network", "core/os_adapter",
-       "core/paths", "core/provider_contract", "core/store",
-       "providers/__init__", "providers/base", "providers/claude", "providers/codex",
-       "providers/antigravity", "providers/registry")),
-    "core/panel/*", "core/roles/*.md", "core/templates/*.md", "core/schema/*.json",
-    "core/skills/zero-workflow/**/*.md", "adapters/*/adapter.py",
-    "adapters/antigravity/plugin.template.json", "adapters/legacy-1.2.1.json",
-)
+sys.path.insert(0, str(SOURCE / "src"))
+from zero_workflow.distribution import distribution_files
 
 
 def build(destination):
-    files = {}
-    for pattern in INCLUDE:
-        for path in SOURCE.glob(pattern):
-            rel = path.relative_to(SOURCE)
-            if not path.is_file() or any(part.startswith(".") for part in rel.parts):
-                continue
-            if path.resolve() != path or (pattern=="core/panel/*" and
-                    path.suffix not in (".js", ".css", ".svg", ".ico", ".html", ".md")):
-                raise ValueError(f"Unexpected asset: {rel}")
-            files["Zero Dex/"+rel.as_posix()] = path
+    files = {"Zero Dex/"+rel: path for rel,path in distribution_files(SOURCE).items()}
     with ZipFile(destination,"x",compression=ZIP_DEFLATED) as bundle:
         for key, path in sorted(files.items()):
             if key.endswith(".sh"):

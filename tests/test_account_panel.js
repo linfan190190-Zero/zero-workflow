@@ -121,3 +121,56 @@ test('English switch warnings distinguish incomplete rollback and preserve the r
   assert.ok(message.includes('D:/账号/a'));
   assert.match(context.systemText('部分共享配置恢复受限，请检查 Skills 与 MCP 目录。'),/Skills and MCP/);
 });
+
+test('projects view keeps space before English self-review hint and unescaped confirm text', async () => {
+  const confirms = [];
+  const notes = [];
+  const noop = () => {};
+  const modules = [
+    {id:1, name:'项目记忆', description:'记忆'},
+    {id:2, name:'目标防漂移', description:'目标'},
+    {id:3, name:'仓库整洁', description:'整洁'},
+    {id:4, name:'经验积累', description:'经验'},
+    {id:5, name:'质量审查', description:'正式交付前，检查 AI 有没有用演示版糊弄过去、漏做功能，或把代码全堆在一起，导致以后改一处坏三处。'},
+    {id:6, name:'多 Agent & 协作', description:'协作'},
+    {id:7, name:'发布管理', description:'发布'}
+  ];
+  const D = {
+    root:'/tmp/demo', name:'Demo', initialized:true, legacy:true, revision:'r1',
+    enabled:[5,6], settings:{host:'', level:'standard', review:'self', roles:[], stages:{}, policy:'manual'},
+    modules
+  };
+  const context = vm.createContext({
+    D, tab:1, names:['Codex','Claude Code','Antigravity'],
+    document:{addEventListener:noop, getElementById:noop, documentElement:{lang:'en-US'}},
+    window:{addEventListener:noop},
+    dialog:{close:noop},
+    structuredClone,
+    confirm:msg => { confirms.push(msg); return true; },
+    note:msg => notes.push(msg),
+    change:async () => D,
+    draw:noop, goto:noop, $:noop,
+    ic:() => '',
+    btn:(a,t) => `<button>${t}</button>`,
+    head:(t,d) => `<header>${t}${d}</header>`,
+    seg:() => '',
+    pane:x => `<div>${x}</div>`,
+    line:(...x) => x.join(''),
+    txt:(t,d) => `<h3>${t}</h3><p>${d}</p>`,
+    sw:(c,v,n) => `<switch aria-label="${n}"></switch>`,
+    safe:s => String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;')
+  });
+  for (const file of ['language.js', 'projects.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../core/panel', file), 'utf8'), context);
+  }
+  vm.runInContext('english=true', context);
+  const html = vm.runInContext('projectPage()', context);
+  assert.match(html, /other features\. The main session reviews its work\./);
+  assert.ok(html.includes('多 Agent &amp; 协作'));
+
+  await vm.runInContext("projectClick('pr-save')", context);
+  assert.equal(confirms.length, 1);
+  assert.ok(confirms[0].includes('多 Agent & 协作'));
+  assert.ok(!confirms[0].includes('&amp;'));
+  assert.deepEqual(notes, ['Project settings saved']);
+});

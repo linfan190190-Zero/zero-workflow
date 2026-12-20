@@ -200,6 +200,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--role",choices=VALID_ROLES,required=True)
     p.add_argument("--scope",choices=("project","global","both"),default="project")
     sub.add_parser("panel").add_argument("--no-browser",action="store_true")
+    p_check = sub.add_parser("panel-check", help="Read-only check of Zero Dex panel, launcher, and runtime state")
+    p_check.add_argument("--install-dir", help="Optional candidate installation directory to inspect")
+    p_check.add_argument("--json", action="store_true")
+    p_pref = sub.add_parser("panel-preference", help="Read or save local Zero Dex desktop panel onboarding choice")
+    p_pref.add_argument("--choice", choices=("configured", "temporary", "declined", "clear"))
+    p_pref.add_argument("--install-dir", help="Verified permanent installation directory (configured only)")
+    p_pref.add_argument("--launcher-path", help="Verified launcher/shortcut path (configured only)")
+    p_pref.add_argument("--json", action="store_true")
     p=sub.add_parser("experience")
     p.add_argument("action",choices=("list","save","archive","promote","history"))
     p.add_argument("--scope",choices=("project","personal","all"))
@@ -259,6 +267,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(_normalize_root_arg(raw))
     try:
         cmd=args.command
+        if cmd == "panel-check":
+            from .panel_check import panel_check
+            _print_output(panel_check(install_dir=args.install_dir), True)
+            return 0
+        if cmd == "panel-preference":
+            from .panel_check import read_panel_preference, save_panel_preference
+            if args.choice is None:
+                _print_output(read_panel_preference(), True)
+            else:
+                _print_output(
+                    save_panel_preference(
+                        args.choice,
+                        install_dir=args.install_dir,
+                        launcher_path=args.launcher_path,
+                    ),
+                    True,
+                )
+            return 0
         if cmd not in ("modules","capabilities","resume","doctor","explain","anchor","hygiene-check","finalize-check","show-bindings"):
             check_writer()
         if args.command == "discover":

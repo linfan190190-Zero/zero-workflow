@@ -18,6 +18,7 @@ from .dex import desktop, handle_desktop, preferences, recent_projects
 from .errors import ZeroWorkflowError
 from .goals import inspect_goal_state
 from .hosts import change_binding, diagnose_project
+from .panel_check import compare_panel_versions
 from .paths import atomic_write_json, file_lock, source_repo_root, user_global_home
 from .records import lessons, save_lesson, ledger
 from .state import resume_project, load_config, load_index, repair_index
@@ -272,7 +273,11 @@ def _existing_panel(root):
         try:
             connection.request("GET","/api/instance",headers=headers)
             response = connection.getresponse()
-            if response.status!=200 or json.loads(response.read()).get("version")!=__version__:
+            if response.status!=200:
+                return
+            info = json.loads(response.read())
+            running_ver = info.get("version") if isinstance(info, dict) else None
+            if not compare_panel_versions(running_ver, __version__)[2]:
                 return
             if root:
                 body=json.dumps(dict(action="select",root=str(root)))

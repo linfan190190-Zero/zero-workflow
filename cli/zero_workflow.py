@@ -6,6 +6,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+if "panel-check" in sys.argv[1:]:
+    sys.dont_write_bytecode = True
+
 HERE = Path(__file__).resolve().parent
 for candidate in (HERE / "src", HERE.parent / "src"):
     if (candidate / "zero_workflow" / "__init__.py").is_file():

@@ -5,15 +5,9 @@
 const dexProjects = (() => {
   const hostKeys = ["codex", "claude-code", "antigravity"];
   const drafts = new Map();
-  const features=()=>([
-    [tr("记住项目进度"), tr("换窗口或更换 AI 后，可以从上次保存的位置继续。"), "clock"],
-    [tr("跟踪原始目标"), tr("在交付前检查成果有没有偏离最初的要求。"), "pin"],
-    [tr("保持项目整洁"), tr("检查散落的文件和目录结构。"), "folder"],
-    [tr("积累项目经验"), tr("保存验证过的办法，供后续工作参考。"), "book"],
-    [tr("交付前检查"), tr("对照需求检查实际成果。"), "shield"],
-    [tr("允许多个 Agent 协作"), tr("让其他 AI 参与调研、开发或审查。"), "team"],
-    [tr("记录正式发布"), tr("保留发布版本、验证结果和回滚方式。"), "archive"]
-  ]);
+  const symbols = ["clock","pin","folder","book","shield","team","archive"];
+  const features = () => D.modules.map(({id,name,description}) =>
+    [tr(name),tr(description),symbols[id-1]]);
   const labels=()=>({
     active:tr("进行中"), blocked:tr("受阻"), completed:tr("已完成"), cancelled:tr("已取消"),
     pending_acceptance:tr("待验收"), needs_reconciliation:tr("待核对"), pass:tr("通过"),
@@ -64,10 +58,11 @@ const dexProjects = (() => {
     const row = id => {
       const [title, message, symbol] = features()[id-1];
       const on = enabled.includes(id);
+      const selfHint = tr("当前由主会话自检。启用审查员后可选独立或交叉审查。");
       const tip = id === 5 && on && reviewOptions.length === 1
-        ? tr("当前由主会话自检。启用审查员后可选独立或交叉审查。") : message;
-      return line('<span class="muted flex">'+ic(symbol)+'</span>'+txt(title,tip),
-        on ? controls[id] || "" : "", sw("pr-toggle:"+id,on,title));
+        ? message + (english ? " " : "") + selfHint : message;
+      return line('<span class="muted flex">'+ic(symbol)+'</span>'+txt(safe(title),safe(tip)),
+        on ? controls[id] || "" : "", sw("pr-toggle:"+id,on,safe(title)));
     };
     return [[tr("进度与文件"),1,2,3],[tr("经验与质量"),4,5],[tr("协作与发布"),6,7]]
       .map(([title,...ids]) => '<div class="group">'+title+'</div>'+pane(ids.map(row).join(""))).join("");
@@ -175,7 +170,7 @@ const dexProjects = (() => {
     const adjusted = {...settings};
     if (enabled.includes(5) && adjusted.review!=="self" &&
         (!enabled.includes(6) || !adjusted.roles.includes("reviewer"))) {
-      if (!confirm(tr("审查员未参与，交付前检查将改为主会话自检。继续保存吗？"))) return false;
+      if (!confirm(tr("审查员未参与，质量审查将改为主会话自检。继续保存吗？"))) return false;
       adjusted.review="self";
     }
     if (D.settings.host && !settings.host &&

@@ -4,7 +4,7 @@ title Zero Dex
 chcp 65001 >nul
 set "PYTHONUTF8=1"
 if not exist "%~dp0cli\open_panel.py" (
-    echo 请先把整个 Zero Workflow 压缩包解压到文件夹，再运行 start-panel.cmd。
+    echo 请先把整个 Zero Dex 压缩包解压到文件夹，再运行 start-panel.cmd。
     pause
     exit /b 1
 )

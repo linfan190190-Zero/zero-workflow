@@ -13,13 +13,17 @@ from .paths import (atomic_write_json, atomic_write_text, ensure_gitignore_entri
 from . import state
 
 CAPABILITIES = [
-    ("continuity", "项目记忆", "记住进度，换窗口、账号或 AI 后从已保存的记录继续"),
-    ("goals", "目标防漂移", "记住最初的需求，检查目标和交付是否一致"),
-    ("hygiene", "项目整洁", "管理目录、代码结构和临时文件"),
-    ("experience", "经验进化", "记住踩过的坑和验证过的办法，减少重复犯错"),
-    ("review", "质量审查", "对照要求检查实际成果，找出遗漏和假完成"),
-    ("collaboration", "智能协作", "在当前客户端分工，或让不同 AI 和模型配合工作"),
-    ("release", "发布管理", "记录发布版本、验证结果和回滚办法"),
+    ("continuity", "项目记忆", "换对话、换账号或换 AI，都能从保存的进度接着做。比如 Codex 写到一半，Claude Code 接手就知道下一步做什么。"),
+    ("goals", "目标防漂移", "对话长了，提醒 AI 回头看你最初的要求，别为了一个小问题反复折腾，白白花掉时间和 Token。"),
+    ("hygiene", "仓库整洁", "把源码、配置、测试和临时文件分开放，提醒 AI 清理散落的文件，免得以后找不到该改哪里。"),
+    ("experience", "经验积累", "记下踩过的坑和试过管用的办法。下次碰到同样的问题，AI 可以直接参考，少走弯路。"),
+    ("review", "质量审查", "正式交付前，检查 AI 有没有用演示版糊弄过去、漏做功能，或把代码全堆在一起，导致以后改一处坏三处。"),
+    ("collaboration", "多 Agent 协作", "让 Codex、Claude Code 和 Antigravity 按你的分工互相调用。比如一个查资料，一个写代码，另一个检查成果。"),
+    ("release", "发布管理", "记下每次上线改了什么、测试过没有，以及出了问题怎么退回上一个能用的版本。"),
+]
+PANEL_FEATURES = [
+    dict(name="多账号管理", description="在一个面板里查看 Codex、Claude Code 和 Antigravity 的账号和剩余额度。一个账号额度用完了，可以切换账号继续工作。"),
+    dict(name="可视化管理面板", description="集中管理多个项目，调整功能开关、安排 AI 分工、查看进度和经验。需要时可打开面板，或按需创建桌面快捷方式。"),
 ]
 MODULES = [dict(id=i, key=k, name=n, description=d) for i,(k,n,d) in enumerate(CAPABILITIES,1)]
 KEYS = {str(m["id"]):m["key"] for m in MODULES}
@@ -96,7 +100,9 @@ def remember(root,cfg):
         projects = local_data("projects")
         projects[str(root)] = cfg["project_name"]
         atomic_write_json(home/"projects.json", projects)
-        atomic_write_json(home/"preferences.json",{"previous":enabled(cfg)})
+        prefs = local_data("preferences")
+        prefs["previous"] = enabled(cfg)
+        atomic_write_json(home/"preferences.json", prefs)
 
 
 def menu(root):
@@ -111,8 +117,8 @@ def menu(root):
     return dict(root=str(root), initialized=bool(cfg), legacy=legacy, revision=cfg.get("revision"),
                 version=__version__, name=cfg.get("project_name",root.name),
                 enabled=ids, settings=settings,
-                modules=MODULES, previous=local_data("preferences").get("previous",[]),
-                choices={"A":"极简 1","B":"标准 1+2+3+4","C":"满血 1–7，全开后再配置协作岗位",
+                modules=MODULES, panel_features=PANEL_FEATURES, previous=local_data("preferences").get("previous",[]),
+                choices={"A":"极简 1","B":"标准 1+2+3+4","C":"全部开启 1–7，可按需安排分工",
                          "custom":"回复数字组合或自然语言，随时可调整"},
                 message=("旧版检测结果仅作迁移参考，尚未应用新版配置。" if legacy else
                          "已有选择，按项目配置工作。" if cfg else
